@@ -37,10 +37,18 @@ function Find($root, $scope, $property, $value) { $root.FindFirst($scope, (New-O
 $window = Wait-For 'the folder window' { Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' }
 Start-Sleep 1
 Shot 'folder-window'
-$box = Wait-For 'the Folder box' { Find $window 'Descendants' $ui::AutomationIdProperty '1152' }
-$box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($project)
-$button = Find $window 'Children' $ui::AutomationIdProperty '1'
-$button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+# Plain window messages: they work the same on every Windows version.
+Add-Type -Namespace Hive -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, string text);
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+'@
+$h = [IntPtr]$window.Current.NativeWindowHandle
+$box = [Hive.Win]::GetDlgItem($h, 1152); $button = [Hive.Win]::GetDlgItem($h, 1)
+if ($box -eq 0 -or $button -eq 0) { Shot 'failed'; throw 'The folder window looks different' }
+[Hive.Win]::SendMessageW($box, 0x0C, 0, $project) | Out-Null
+Start-Sleep 1; Shot 'folder-typed'
+[Hive.Win]::PostMessageW($button, 0xF5, 0, 0) | Out-Null
 if (!$page.WaitForExit(60000)) { Shot 'failed'; throw 'The page check hangs' }
 if ($page.ExitCode -ne 0) { Shot 'failed'; throw 'The page check failed' }
 if (!(Test-Path "$project\INSTRUCTIONS.md")) { throw 'The project was not set up' }
