@@ -6,6 +6,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HiveApp } from './app.js';
+import type { Setup } from './setup.js';
 import { parse, sameText } from './hub.js';
 import { errorText, isInside } from './util.js';
 
@@ -19,11 +20,23 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 export class UiServer {
   readonly token = randomBytes(32).toString('base64url');
   port = 0;
+  private readonly setup: Setup | null;
   private readonly http: Server;
   private readonly wss: WebSocketServer;
   private readonly open = new Set<WebSocket>();
 
-  constructor(private readonly app: HiveApp, private readonly page = PAGE) {
+  private app: HiveApp | null = null;
+  private readonly listeners: Record<string, (x?: unknown) => void> = {
+    state: () => this.toAll({ type: 'state', state: this.app!.state() }),
+    console: (event) => this.toAll({ type: 'console', event }),
+    chat: (message) => this.toAll({ type: 'chat', message }),
+    chatReset: () => this.toAll({ type: 'chatAll', messages: this.app!.chat }),
+    consoleReset: () => this.toAll({ type: 'consoleAll', events: this.app!.console }),
+  };
+
+  /** Shows one project, or the start page that opens projects. */
+  constructor(shown: HiveApp | Setup, private readonly page = PAGE) {
+    this.setup = 'state' in shown && 'leave' in shown.calls ? (shown as Setup) : null;
     this.http = createServer((req, res) => {
       const headers = {
         'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src ws://127.0.0.1:${this.port}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
@@ -43,11 +56,25 @@ export class UiServer {
       verifyClient: ({ req }: { req: IncomingMessage }) => this.goodHost(req) && req.headers.origin === `http://127.0.0.1:${this.port}` });
     this.wss.on('connection', (s) => this.connect(s));
     this.wss.on('error', () => { /* reported through http */ });
-    app.on('state', () => this.toAll({ type: 'state', state: app.state() }));
-    app.on('console', (event) => this.toAll({ type: 'console', event }));
-    app.on('chat', (message) => this.toAll({ type: 'chat', message }));
-    app.on('chatReset', () => this.toAll({ type: 'chatAll', messages: app.chat }));
-    app.on('consoleReset', () => this.toAll({ type: 'consoleAll', events: app.console }));
+    if (this.setup) {
+      this.setup.on('setup', () => this.toAll({ type: 'setup', setup: this.setup!.state() }));
+      this.setup.on('app', (app: HiveApp | null) => this.show(app));
+    } else this.show(shown as HiveApp);
+  }
+
+  private show(app: HiveApp | null): void {
+    for (const [name, f] of Object.entries(this.listeners)) { this.app?.off(name, f); app?.on(name, f); }
+    this.app = app;
+    for (const s of this.open) this.greet(s);
+  }
+
+  private greet(socket: WebSocket): void {
+    const send = (o: object): void => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(o)); };
+    if (this.setup) send({ type: 'setup', setup: { ...this.setup.state(), open: !!this.app } });
+    if (!this.app) return;
+    send({ type: 'consoleAll', events: this.app.console });
+    send({ type: 'chatAll', messages: this.app.chat });
+    send({ type: 'state', state: this.app.state() });
   }
 
   /** Stops other sites from reaching us through a DNS name that points here. */
@@ -83,9 +110,7 @@ export class UiServer {
       const m = parse(data.toString());
       if (m?.type !== 'token' || typeof m.token !== 'string' || !sameText(m.token, this.token)) { socket.close(4003); return; }
       this.open.add(socket);
-      socket.send(JSON.stringify({ type: 'state', state: this.app.state() }));
-      socket.send(JSON.stringify({ type: 'consoleAll', events: this.app.console }));
-      socket.send(JSON.stringify({ type: 'chatAll', messages: this.app.chat }));
+      this.greet(socket);
       socket.on('message', (d) => void this.call(socket, parse(d.toString())));
     });
   }
@@ -93,11 +118,11 @@ export class UiServer {
   private async call(socket: WebSocket, m: Record<string, unknown> | null): Promise<void> {
     if (m?.type !== 'call' || typeof m.id !== 'number' || typeof m.name !== 'string') return;
     const reply = (o: object): void => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'reply', id: m.id, ...o })); };
-    if (!Object.hasOwn(this.app.calls, m.name)) { reply({ error: 'Unknown action.' }); return; }
+    const calls = [this.setup?.calls, this.app?.calls].find((c) => c && Object.hasOwn(c, m.name as string)) as Record<string, (a: unknown) => Promise<unknown>> | undefined;
+    if (!calls) { reply({ error: 'Unknown action.' }); return; }
     try {
       const args = m.args && typeof m.args === 'object' ? m.args : {};
-      const run = this.app.calls[m.name as keyof HiveApp['calls']] as (a: unknown) => Promise<unknown>;
-      reply({ result: await run(args) });
+      reply({ result: await calls[m.name]!(args) });
     } catch (e) { reply({ error: errorText(e) }); }
   }
 

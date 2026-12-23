@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { networkInterfaces } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { adapters } from './adapters/index.js';
-import { HiveApp, type AppOptions } from './app.js';
-import { Hub, newJoinCode } from './hub.js';
-import { DEFAULT_PORT, LiveClient, liveUrl } from './live.js';
-import { SyncEngine } from './sync.js';
+import { hivemindHome } from './keys.js';
+import { DEFAULT_PORT } from './live.js';
+import { openSession } from './session.js';
+import { Setup } from './setup.js';
 import { UiServer } from './ui-server.js';
-import { errorText, newId } from './util.js';
+import { errorText } from './util.js';
 
 const HELP = `HiveMind: several people, one project, each with their own AI.
+
+  hivemind                Opens a page where you pick a folder. It does the rest.
 
   hivemind host --folder <path> --repo <private-git-url> --name <name>
   hivemind join <server-address> --code <code> --repo <private-git-url> --folder <path> --name <name>
@@ -35,66 +37,70 @@ async function main(): Promise<void> {
       port: { type: 'string' }, 'ui-port': { type: 'string' }, 'new-code': { type: 'boolean' }, 'no-browser': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
-  const [command, address, ...extra] = positionals;
-  if (v.help || !command) { console.log(HELP); return; }
-  if (command !== 'host' && command !== 'join' && command !== 'open') throw new Error(`Unknown command "${command}". Run "hivemind --help".`);
+  const [command = 'start', address, ...extra] = positionals;
+  if (v.help) { console.log(HELP); return; }
+  if (command !== 'start' && command !== 'host' && command !== 'join' && command !== 'open') throw new Error(`Unknown command "${command}". Run "hivemind --help".`);
   if (extra.length || (command !== 'join' && address)) throw new Error('Too many words. Put quotes around paths and names with spaces.');
   const need = (key: 'folder' | 'repo' | 'name' | 'code'): string => { const x = v[key]; if (!x) throw new Error(`--${key} is needed. Run "hivemind --help".`); return x; };
+  const uiPort = portNumber(v['ui-port'], 4750);
+
+  if (command === 'start') { await startPage(uiPort, !v['no-browser']); return; }
+
   const folder = need('folder');
+  if (command === 'join' && !address) throw new Error('The server address is missing. Run "hivemind --help".');
+  const session = await openSession(command === 'host' ? { as: 'host', folder, repo: need('repo'), name: need('name'), bind: v.bind, port: portNumber(v.port, DEFAULT_PORT), newCode: v['new-code'] }
+    : command === 'join' ? { as: 'join', folder, repo: need('repo'), name: need('name'), code: need('code'), address: address! }
+    : { as: 'open', folder, name: v.name }, adapters());
+  for (const n of session.notes) console.log(n);
+  const ui = new UiServer(session.app);
+  quitWith(() => session.close(), ui);
+  const url = await ui.listen(uiPort);
+  console.log(`Your page (keep this link private):\n  ${url}\n\nPress Ctrl+C to quit.`);
+  const starting = session.app.start();
+  if (!v['no-browser']) openPage(url);
+  await starting;
+}
 
-  let live: AppOptions['live'];
-  let hub: Hub | null = null;
-  let engine: SyncEngine;
-
-  if (command === 'host') {
-    engine = await SyncEngine.open({ folder, repo: need('repo'), name: need('name'), role: 'host' });
-    const code = (!v['new-code'] && engine.store.data.hostCode) || newJoinCode();
-    engine.store.update({ hostCode: code, joined: null });
-    const bind = v.bind ?? '127.0.0.1';
-    hub = new Hub(code, join(engine.store.dir, 'chat.jsonl'));
-    const port = await hub.listen(portNumber(v.port, DEFAULT_PORT), bind).catch((e: NodeJS.ErrnoException) => {
-      throw new Error(e.code === 'EADDRINUSE' ? 'That port is in use. Pick another with --port.' : e.code === 'EADDRNOTAVAIL' ? `This PC doesn't have the address ${bind}.` : errorText(e));
-    });
-    const any = bind === '0.0.0.0' || bind === '::';
-    const wrap = (h: string): string => (h.includes(':') ? `[${h}]` : h);
-    const shown = any ? lanAddresses().map((a) => `${wrap(a)}:${port}`) : [`${wrap(bind)}:${port}`];
-    live = { mode: 'host', url: liveUrl(`${any ? '127.0.0.1' : wrap(bind)}:${port}`), address: shown[0] ?? `127.0.0.1:${port}`, code, joinCode: code };
-    console.log(`\nLive server on ${shown.join(', ')}`);
-    if (bind === '127.0.0.1' || bind === 'localhost') console.log('Only this PC can reach it. Add --bind <your LAN or Tailscale IP> so others can join.');
-    else console.log('Keep it on your LAN or Tailscale. Do not open this port to the internet.');
-    console.log(`\nOthers join with:\n  hivemind join ${shown[0]} --code ${code} --repo ${v.repo} --folder <new folder> --name <their name>\n`);
-  } else if (command === 'join') {
-    if (!address) throw new Error('The server address is missing. Run "hivemind --help".');
-    const url = liveUrl(address);
-    const code = need('code'); const name = need('name'); const repo = need('repo');
-    const reached = await probe(url, code, name);
-    if (reached === 'refused') throw new Error('The host refused that join code. Check it, or wait a minute after several tries.');
-    if (reached === 'offline') console.log('The host is offline. Joining through the repo; the live console starts when they are back.');
-    engine = await SyncEngine.open({ folder, repo, name, role: 'join' });
-    engine.store.update({ joined: { address, code } });
-    live = { mode: 'guest', url, address, code, joinCode: null };
-  } else {
-    engine = await SyncEngine.open({ folder, name: v.name ?? '', role: 'open' });
-    const { joined, hostCode } = engine.store.data;
-    if (joined) live = { mode: 'guest', url: liveUrl(joined.address), address: joined.address, code: joined.code, joinCode: null };
-    else if (hostCode) console.log('Opened without the live server. Use "hivemind host" to start it.');
-  }
-
-  const app = new HiveApp({ engine, adapters: adapters(), live });
-  const ui = new UiServer(app);
+function quitWith(close: () => Promise<void>, ui: UiServer): () => void {
   let closing = false;
   const quit = (): void => {
     if (closing) process.exit(1);
     closing = true;
     console.log('\nClosing…');
-    void (async () => { await app.close(); await ui.close(); await hub?.close(); process.exit(0); })();
+    void (async () => { await close(); await ui.close(); process.exit(0); })();
   };
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, quit);
-  const url = await ui.listen(portNumber(v['ui-port'], 4750));
-  console.log(`Your page (keep this link private):\n  ${url}\n\nPress Ctrl+C to quit.`);
-  const starting = app.start();
-  if (!v['no-browser']) openPage(url);
-  await starting;
+  return quit;
+}
+
+/** The start page. A second start shows the page that is already open. */
+async function startPage(uiPort: number, browser: boolean): Promise<void> {
+  widenPath();
+  const file = join(hivemindHome(), 'running.json');
+  let last: { url?: unknown } = {};
+  try { last = JSON.parse(readFileSync(file, 'utf8')) as typeof last; } catch { /* not running */ }
+  if (typeof last.url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/#[\w-]+$/.test(last.url)) {
+    const alive = await fetch(last.url.split('#')[0]!, { signal: AbortSignal.timeout(1500) }).then(async (r) => r.ok && (await r.text()).includes('<title>HiveMind</title>')).catch(() => false);
+    if (alive) { console.log('HiveMind is already running.'); if (browser) openPage(last.url); return; }
+  }
+  let quit = (): void => undefined;
+  const setup = new Setup({ adapters: adapters(), quit: () => quit() });
+  const ui = new UiServer(setup);
+  quit = quitWith(async () => { rmSync(file, { force: true }); await setup.close(); }, ui);
+  const url = await ui.listen(uiPort);
+  mkdirSync(hivemindHome(), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify({ url }), { mode: 0o600 });
+  console.log(`HiveMind is running. Close this window to quit.\n\nYour page (keep this link private):\n  ${url}`);
+  if (browser) openPage(url);
+}
+
+/** Programs installed a moment ago may be missing from the PATH a shortcut starts with. */
+function widenPath(): void {
+  if (process.platform !== 'win32') return;
+  const { ProgramFiles = 'C:\\Program Files', LOCALAPPDATA = '', APPDATA = '', USERPROFILE = '' } = process.env;
+  const extra = [join(ProgramFiles, 'Git', 'cmd'), join(LOCALAPPDATA, 'Programs', 'Git', 'cmd'), join(USERPROFILE, '.local', 'bin'), join(APPDATA, 'npm')];
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'Path';
+  process.env[key] = [process.env[key], ...extra].filter(Boolean).join(delimiter);
 }
 
 function portNumber(text: string | undefined, fallback: number): number {
@@ -103,18 +109,6 @@ function portNumber(text: string | undefined, fallback: number): number {
   if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`"${text}" is not a port number.`);
   return n;
 }
-
-function probe(url: string, code: string, name: string): Promise<'ok' | 'refused' | 'offline'> {
-  return new Promise((resolve) => {
-    const client = new LiveClient(url, code, { name, userId: newId(8) });
-    const end = (r: 'ok' | 'refused' | 'offline'): void => { clearTimeout(timer); client.removeAllListeners(); client.close(); resolve(r); };
-    const timer = setTimeout(() => end('offline'), 8000);
-    client.on('change', () => end(client.connected ? 'ok' : client.refused ? 'refused' : 'offline'));
-    client.start();
-  });
-}
-
-const lanAddresses = (): string[] => Object.values(networkInterfaces()).flat().filter((n) => n && !n.internal && n.family === 'IPv4').map((n) => n!.address);
 
 function openPage(url: string): void {
   const [file, args] = process.platform === 'win32' ? [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', url]]

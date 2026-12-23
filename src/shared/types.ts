@@ -88,7 +88,7 @@ export interface AppState {
   sync: SyncInfo;
   approval: Approval | null;
   conflict: ConflictFile[] | null;
-  live: { mode: 'host' | 'guest' | 'none'; connected: boolean; address: string | null; message: string; joinCode: string | null };
+  live: { mode: 'host' | 'guest' | 'none'; connected: boolean; address: string | null; message: string; joinCode: string | null; repo: string | null };
   users: OnlineUser[];
   /** Set when the account hit its limit and a key could go on. */
   overflow: { ai: string; message: string } | null;
@@ -128,3 +128,27 @@ export interface UiCalls {
 
 /** With the default model we don't know which one runs, so offer only what every model takes. */
 export const sharedEfforts = (models: AiModel[]): string[] => (models[0]?.efforts ?? []).filter((e) => models.every((m) => m.efforts.includes(e)));
+
+/** solo: history stays on this PC. share: through an online repo. join: someone else's project. */
+export interface SetupPlan { mode: 'solo' | 'share' | 'join'; name: string; repo?: string; invite?: string; bind?: string }
+export interface SetupState {
+  /** A project is open, so the page shows that instead. */
+  open: boolean;
+  busy: string | null;
+  problem: string;
+  ask: { folder: string; lines: string[] } | null;
+  name: string;
+  gitMissing: boolean;
+  projects: { folder: string; name: string; missing: boolean }[];
+  addresses: { ip: string; tailscale: boolean }[];
+}
+export interface SetupCalls {
+  chooseFolder: { args: SetupPlan; result: null };
+  cancelChoose: { args: Record<string, never>; result: null };
+  typeFolder: { args: SetupPlan & { path: string }; result: null };
+  answer: { args: { yes: boolean }; result: null };
+  openProject: { args: { folder: string }; result: null };
+  forget: { args: { folder: string }; result: null };
+  leave: { args: Record<string, never>; result: null };
+  quit: { args: Record<string, never>; result: null };
+}

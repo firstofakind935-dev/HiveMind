@@ -109,7 +109,7 @@ describe('live team', () => {
     expect(l.ai.runs.at(-1)!.prompt).toContain('f.txt');
     await l.app.calls.resolve({ path: 'f.txt', choice: 'current' });
     await l.app.calls.finishConflict({});
-    await until(() => get(t.A, 'f.txt') === 'ana+ben\n' && get(t.B, 'f.txt') === 'ana+ben\n', 'settled');
+    await until(() => [t.A, t.B].every((d) => { try { return get(d, 'f.txt') === 'ana+ben\n'; } catch { return false; /* Git is swapping the file */ } }), 'settled');
   });
 
   it('syncs hand edits after a quiet moment', async () => {

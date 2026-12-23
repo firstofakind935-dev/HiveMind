@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Access, AiId, AiInfo, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
 import { sharedEfforts } from '../../src/shared/types.ts';
+import { Setup } from './Setup.tsx';
 import { client, useClient } from './client.ts';
 import { Cell, Diff, Rich, personColor, when } from './parts.tsx';
 
 type Run = <K extends keyof UiCalls>(name: K, args: UiCalls[K]['args']) => Promise<UiCalls[K]['result'] | undefined>;
 
 export function App() {
-  const { state, events, chat, link } = useClient();
+  const { state, events, chat, link, setup } = useClient();
   const [error, setError] = useState('');
   const [side, setSide] = useState<Side>('changes');
   const unread = useUnread(chat, state?.me.userId ?? '', state?.project ?? '', side === 'chat');
@@ -16,13 +17,14 @@ export function App() {
   };
   useEffect(() => { if (state) document.title = `${state.aiRunning ? '● ' : ''}${state.project} | HiveMind`; }, [state?.project, state?.aiRunning]);
 
-  if (link === 'denied') return <Notice title="This link has expired">Open the link that HiveMind printed in your terminal.</Notice>;
-  if (!state) return <Notice title={link === 'closed' ? 'HiveMind is not running' : 'Opening your project'}>{link === 'closed' ? 'Start it in your terminal with "hivemind open".' : 'One moment.'}</Notice>;
+  if (link === 'denied') return <Notice title="This link has expired">Start HiveMind again to get a new page.</Notice>;
+  if (setup && !setup.open) return <Setup setup={setup} stopped={link !== 'open'} />;
+  if (!state) return <Notice title={link === 'closed' ? 'HiveMind is not running' : 'Opening your project'}>{link === 'closed' ? 'Start it again on this PC.' : 'One moment.'}</Notice>;
 
   return (
     <div className="app">
-      <Top state={state} run={run} />
-      {link !== 'open' && <p className="strip bad" role="alert">HiveMind stopped on this PC. Start it again in your terminal.</p>}
+      <Top state={state} run={run} leave={setup ? () => void client.setupCall('leave', {}).catch((e: Error) => setError(e.message)) : null} />
+      {link !== 'open' && <p className="strip bad" role="alert">HiveMind stopped on this PC. Start it again.</p>}
       {error && <p className="strip bad" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></p>}
       <main>
         <section className="work" aria-label="Shared console">
@@ -71,11 +73,11 @@ const SYNC_WORDS: Record<AppState['sync']['status'], string> = {
   idle: 'In sync', syncing: 'Syncing', offline: 'Repo offline', approval: 'Needs your yes', conflict: 'Conflict', blocked: 'Sync stopped', error: 'Sync problem',
 };
 
-function Top({ state, run }: { state: AppState; run: Run }) {
+function Top({ state, run, leave }: { state: AppState; run: Run; leave: (() => void) | null }) {
   const { sync, live, users } = state;
   const [copied, setCopied] = useState(false);
   const people = users.length ? users : [{ connId: 'me', name: state.me.name, userId: state.me.userId, ai: '', aiRunning: state.aiRunning, sync: sync.status, task: '', files: [] }];
-  const invite = `hivemind join ${live.address} --code ${live.joinCode} --repo <repo> --folder <new folder> --name <name>`;
+  const invite = `hivemind join ${live.address} --code ${live.joinCode} --repo ${live.repo ?? '<repo>'} --folder <new folder> --name <name>`;
   return (
     <header>
       <h1 title={state.folder}>{state.project}</h1>
@@ -93,6 +95,7 @@ function Top({ state, run }: { state: AppState; run: Run }) {
           <small>{sync.unpushed ? `${sync.unpushed} to send` : live.mode === 'none' ? 'No live console' : live.connected ? 'Live' : 'Host offline'}</small>
         </div>
         {live.joinCode && <button onClick={() => void navigator.clipboard.writeText(invite).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); })}>{copied ? 'Invite copied' : 'Copy invite'}</button>}
+        {leave && <button disabled={state.aiRunning} onClick={leave}>Projects</button>}
         <button onClick={() => void run('sync', {})} disabled={sync.status === 'syncing' || state.aiRunning}>Sync now</button>
       </div>
       {sync.message && !['approval', 'conflict'].includes(sync.status) && <p className={`strip ${sync.status === 'offline' ? '' : 'bad'}`}>{sync.message}</p>}

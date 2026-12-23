@@ -10,6 +10,9 @@ const SHAPE: Partial<Record<AiId, { ok: RegExp; hint: string }>> = {
   fake: { ok: /^sk-fake-[\w-]{4,}$/, hint: 'A Fake AI key starts with "sk-fake-".' },
 };
 
+/** HiveMind's own folder on this PC, outside every project. */
+export const hivemindHome = (): string => resolve(process.env.HIVEMIND_HOME ?? join(homedir(), '.hivemind'));
+
 /** Catches keys that were pasted somewhere they shouldn't be. */
 export const hideKeys = (text: string): string => text.replace(/\bsk-[\w-]{16,}/g, '[key removed]');
 
@@ -19,7 +22,7 @@ export const hideKeys = (text: string): string => text.replace(/\bsk-[\w-]{16,}/
  */
 export class KeyStore {
   private readonly dir: string;
-  constructor(projectFolder: string, dir = process.env.HIVEMIND_HOME ?? join(homedir(), '.hivemind')) {
+  constructor(projectFolder: string, dir = hivemindHome()) {
     this.dir = resolve(dir);
     if (isInside(resolve(projectFolder), this.dir)) this.dir = '';
   }

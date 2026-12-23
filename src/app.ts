@@ -16,7 +16,7 @@ import { errorText, newId, oneLine, plainText } from './util.js';
 export interface AppOptions {
   engine: SyncEngine;
   adapters: AiAdapter[];
-  live?: { mode: 'host' | 'guest'; url: string; address: string; code: string; joinCode: string | null };
+  live?: { mode: 'host' | 'guest'; url: string; address: string; code: string; joinCode: string | null; repo?: string };
   quietMs?: number;
   pollMs?: number;
   pullMs?: number;
@@ -545,7 +545,7 @@ export class HiveApp extends EventEmitter {
       me: this.me, project: this.project, folder: this.engine.folder,
       ais: this.ais, currentAi: this.adapter.id, aiRunning: !!this.running, aiStopping: this.running?.signal.aborted ?? false,
       sync: this.engine.info, approval: this.engine.approval, conflict: this.conflict,
-      live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l?.joinCode ?? null },
+      live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l?.joinCode ?? null, repo: l?.repo ?? null },
       users: this.live?.users ?? [],
       overflow: this.offer && { ai: this.adapter.label, message: this.offer.message },
       settings: { autoOverflow: this.store.data.autoOverflow, budgetUsd: this.store.data.budgetUsd, notes: this.store.data.notes },

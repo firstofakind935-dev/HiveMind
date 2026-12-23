@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { isAbsolute, basename, dirname, join, resolve } from 'node:path';
 import type { Approval, ChangeRecord, ConflictFile, SyncInfo, SyncStatus } from './shared/types.js';
 import { Git, GitError } from './git.js';
 import { blockedReason, foldPath, isProtected, MAX_FILE_BYTES, RECORD_DIR } from './policy.js';
@@ -68,7 +68,7 @@ export class SyncEngine extends EventEmitter {
       const origin = await git.run(['remote', 'get-url', 'origin'], { allowFail: true });
       const current = origin.stdout.toString('utf8').trim();
       if (origin.code !== 0) await git.run(['remote', 'add', 'origin', repo!]);
-      else if (normalizeUrl(current) !== normalizeUrl(repo!)) throw new Error('This folder already uses a different Git repo.');
+      else if (!sameRepo(current, repo!)) throw new Error('This folder already uses a different Git repo.');
     }
     const known = StateStore.exists(gitDir);
     if (role === 'open' && !known) throw new Error('This folder is not set up yet. Use "hivemind host" or "hivemind join" first.');
@@ -419,6 +419,7 @@ export class SyncEngine extends EventEmitter {
 
   async projectName(): Promise<string> {
     const url = await this.git.text(['remote', 'get-url', 'origin'], { allowFail: true });
+    if (isAbsolute(url)) return oneLine(basename(this.folder), 60); // history on this PC: its name means nothing to the user
     return oneLine(normalizeUrl(url).split(/[/:]/).pop() ?? '', 60) || basename(this.folder);
   }
 
@@ -620,6 +621,7 @@ function parseRaw(parts: string[]): TreeEntry[] {
   return entries;
 }
 
+export const sameRepo = (a: string, b: string): boolean => normalizeUrl(a) === normalizeUrl(b);
 const normalizeUrl = (url: string): string => url.trim().replace(/\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '');
 
 async function pickBranch(git: Git): Promise<string> {

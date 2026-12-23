@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AppState, ChatMessage, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
+import type { AppState, ChatMessage, ConsoleEvent, SetupCalls, SetupState, UiCalls } from '../../src/shared/types.ts';
 
 const KEY = 'hivemind-token';
 
@@ -19,6 +19,8 @@ class Client {
   state: AppState | null = null;
   events: ConsoleEvent[] = [];
   chat: ChatMessage[] = [];
+  /** Only set when HiveMind was started with its start page. */
+  setup: SetupState | null = null;
   link: Link = 'connecting';
   private readonly token = takeToken();
   private socket: WebSocket | null = null;
@@ -35,7 +37,10 @@ class Client {
     s.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
       if (m.type === 'state') { this.state = m.state; this.link = 'open'; }
-      else if (m.type === 'consoleAll') this.events = m.events;
+      else if (m.type === 'setup') {
+        this.setup = m.setup; this.link = 'open';
+        if (!m.setup.open) { this.state = null; this.events = []; this.chat = []; }
+      } else if (m.type === 'consoleAll') this.events = m.events;
       else if (m.type === 'console') this.events = [...this.events, m.event].slice(-1000);
       else if (m.type === 'chatAll') this.chat = m.messages;
       else if (m.type === 'chat') this.chat = [...this.chat, m.message].slice(-1000);
@@ -55,7 +60,10 @@ class Client {
     };
   }
 
-  call<K extends keyof UiCalls>(name: K, args: UiCalls[K]['args']): Promise<UiCalls[K]['result']> {
+  call<K extends keyof UiCalls>(name: K, args: UiCalls[K]['args']): Promise<UiCalls[K]['result']> { return this.send(name, args); }
+  setupCall<K extends keyof SetupCalls>(name: K, args: SetupCalls[K]['args']): Promise<SetupCalls[K]['result']> { return this.send(name, args); }
+
+  private send<R>(name: string, args: object): Promise<R> {
     return new Promise((ok, fail) => {
       if (this.socket?.readyState !== WebSocket.OPEN) { fail(new Error('HiveMind is not running on this PC.')); return; }
       const id = this.next++;

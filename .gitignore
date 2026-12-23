@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.log
 .env*
+installer/out/
+installer/node_modules/

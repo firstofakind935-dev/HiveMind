@@ -30,3 +30,43 @@ jobs:
       - run: npm run build
       - run: npx vitest run --reporter=verbose
         timeout-minutes: 5
+
+  installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: sudo apt-get update -qq && sudo apt-get install -y nsis
+      - run: installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HiveMind-Setup
+          path: installer/out/HiveMind-Setup.exe
+
+  installer-check:
+    needs: installer
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: HiveMind-Setup
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund --prefix installer playwright-core@1
+      - run: installer\check.ps1 .\HiveMind-Setup.exe
+        shell: powershell
+        timeout-minutes: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-screenshots
+          path: shots

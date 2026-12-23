@@ -15,6 +15,9 @@ used through its official CLI and their own login, or an API key if they choose.
 | `src/app.ts` | Joins it all together; the only place that starts an AI |
 | `src/ui-server.ts` | Local page on 127.0.0.1 with token, Host and Origin checks |
 | `src/adapters/*` | Fake, Claude Code, Codex |
+| `src/setup.ts`, `src/pick.ts` | Start page: folder window, checks, makes the repo |
+| `src/session.ts` | Opens one project, with its live server |
+| `installer/` | Windows installer and its test |
 | `src/keys.ts` | API keys, in the user's own folder |
 | `src/team.ts`, `src/mcp-team.ts` | Notes between AIs: the app's side and the AI's tools |
 | `src/mcp-files.ts` | File tools given to Codex in place of a shell |
@@ -49,3 +52,7 @@ used through its official CLI and their own login, or an API key if they choose.
   limits come from `codex app-server`; "ultra" and "persistent" effort are hidden because they need features that are off.
 - **Usage** for Claude arrives in `rate_limit_event` of a run. There is no free way to read it, so only a run or a click does.
 - **Cost** totals from both AIs cover the whole chat. `counted` in the local state keeps the last total to find one run's share.
+- **Start page** refuses folders that would give the AI too much (home, Desktop, drives), and asks first when a folder already
+  has an online repo or sits in a cloud folder. "Just me" uses a bare repo in `~/.hivemind/history` as origin, so the sync
+  engine works the same with or without GitHub.
+- **Installer** is per user, without admin rights, and carries its own Node.js. Removing it leaves projects and history alone.

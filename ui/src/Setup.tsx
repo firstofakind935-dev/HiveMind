@@ -1,0 +1,104 @@
+import { useState, type ReactNode } from 'react';
+import type { SetupCalls, SetupPlan, SetupState } from '../../src/shared/types.ts';
+import { client } from './client.ts';
+
+type Mode = SetupPlan['mode'];
+const MODES: Record<Mode, { label: string; about: string }> = {
+  solo: { label: 'Just me', about: 'Everything stays on this PC. You can share the project later.' },
+  share: { label: 'With friends', about: 'Your project goes to a private GitHub repo that your friends can reach.' },
+  join: { label: 'Join a friend', about: 'Paste the invite your friend sent, then choose an empty folder.' },
+};
+
+export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean }) {
+  const [mode, setMode] = useState<Mode>('solo');
+  const [name, setName] = useState(setup.name);
+  const [repo, setRepo] = useState('');
+  const [invite, setInvite] = useState('');
+  const [bind, setBind] = useState('');
+  const [path, setPath] = useState('');
+  const [error, setError] = useState('');
+  const [quitting, setQuitting] = useState(false);
+  const plan: SetupPlan = { mode, name, repo, invite, bind: bind || setup.addresses[0]?.ip };
+  const run = async <K extends keyof SetupCalls>(call: K, args: SetupCalls[K]['args']) => {
+    try { setError(''); await client.setupCall(call, args); } catch (e) { setError((e as Error).message); }
+  };
+  const busy = setup.busy !== null;
+  const off = busy || stopped || setup.gitMissing || setup.ask !== null;
+  const picking = busy && setup.busy!.startsWith('Choose');
+
+  if (stopped && quitting) return <div className="notice"><img src="/icon.svg" alt="" width="56" /><h1>HiveMind is closed</h1><p>You can close this tab.</p></div>;
+
+  return (
+    <div className="setup">
+      <header><img src="/icon.svg" alt="" width="34" /><b>HiveMind</b><button onClick={() => { setQuitting(true); void run('quit', {}); }}>Quit HiveMind</button></header>
+      <main>
+        <section className="ways">
+          <h1>Choose a folder and start building</h1>
+          <p className="lead">HiveMind sets up the history, the instructions and the sharing for you. Your files stay where they are.</p>
+
+          {stopped && <p className="strip bad" role="alert">HiveMind stopped on this PC. Start it again.</p>}
+          {setup.gitMissing && <p className="strip bad" role="alert"><span>Git is missing on this PC. Install it from <a href="https://git-scm.com" target="_blank" rel="noreferrer">git-scm.com</a>, then start HiveMind again.</span></p>}
+          {(error || setup.problem) && <p className="strip bad" role="alert">{error || setup.problem}</p>}
+
+          {setup.ask ? (
+            <div className="check" role="alertdialog" aria-label="Check before you go on">
+              <h2>Check this first</h2>
+              <code>{setup.ask.folder}</code>
+              {setup.ask.lines.map((l) => <p key={l}>{l}</p>)}
+              <div className="row"><button className="go" autoFocus onClick={() => void run('answer', { yes: false })}>Choose another folder</button><button onClick={() => void run('answer', { yes: true })}>Use this folder anyway</button></div>
+            </div>
+          ) : (
+            <fieldset disabled={off}>
+              <legend className="away">How do you want to work?</legend>
+              <div className="modes">
+                {(Object.keys(MODES) as Mode[]).map((m) => <label key={m} className={m === mode ? 'on' : ''}><input type="radio" name="mode" checked={m === mode} onChange={() => { setMode(m); setError(''); }} />{MODES[m].label}</label>)}
+              </div>
+              <p className="about">{MODES[mode].about}</p>
+              <label className="field">Your name<input value={name} maxLength={40} autoComplete="off" onChange={(e) => setName(e.target.value)} /></label>
+              {mode === 'share' && <>
+                <label className="field">Address of the repo<input value={repo} spellCheck={false} autoComplete="off" placeholder="https://github.com/you/project.git" onChange={(e) => setRepo(e.target.value)} />
+                  <small>Make it on <a href="https://github.com/new" target="_blank" rel="noreferrer">github.com/new</a>: private, and with no files in it.</small></label>
+                {setup.addresses.length > 1 && <label className="field">Friends reach this PC through<select value={plan.bind} onChange={(e) => setBind(e.target.value)}>
+                  {setup.addresses.map((a) => <option key={a.ip} value={a.ip}>{a.tailscale ? 'Tailscale' : 'This network'} ({a.ip})</option>)}</select></label>}
+              </>}
+              {mode === 'join' && <label className="field">Invite<textarea rows={3} value={invite} spellCheck={false} placeholder="hivemind join …" onChange={(e) => setInvite(e.target.value)} /></label>}
+              <details>
+                <summary>Type the folder's path instead</summary>
+                <form className="row" onSubmit={(e) => { e.preventDefault(); void run('typeFolder', { ...plan, path }); }}>
+                  <input aria-label="Folder path" value={path} spellCheck={false} placeholder="C:\Projects\shop" onChange={(e) => setPath(e.target.value)} /><button disabled={!path.trim()}>Use this path</button>
+                </form>
+              </details>
+            </fieldset>
+          )}
+        </section>
+
+        <section className="hive" aria-label="Projects">
+          <Comb setup={setup} off={off} busy={busy} choose={() => void run('chooseFolder', plan)} run={run} />
+          <p className="step" role="status">{setup.busy ?? ''}{picking && <button onClick={() => void run('cancelChoose', {})}>Cancel</button>}</p>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+type Run = <K extends keyof SetupCalls>(call: K, args: SetupCalls[K]['args']) => Promise<void>;
+
+/** Rows of three and two, like a real comb. Empty cells show there is room for more. */
+function Comb({ setup, off, busy, choose, run }: { setup: SetupState; off: boolean; busy: boolean; choose: () => void; run: Run }) {
+  const cells = [
+    <button key="choose" className={`hex pick ${busy ? 'busy' : ''}`} disabled={off} onClick={choose}><span>{busy ? 'Working' : 'Choose folder'}</span></button>,
+    ...setup.projects.map((p) => (
+      <button key={p.folder} className={`hex ${p.missing ? 'gone' : ''}`} disabled={off} title={p.folder} onClick={() => void run(p.missing ? 'forget' : 'openProject', { folder: p.folder })}>
+        <span>{p.name}<small>{p.missing ? 'Folder is gone. Remove' : 'Open'}</small></span>
+      </button>
+    )),
+  ];
+  const rows: ReactNode[][] = [];
+  const total = Math.max(cells.length, 5);
+  for (let i = 0; i < total;) {
+    const size = rows.length % 2 ? 3 : 2;
+    rows.push(Array.from({ length: size }, (_, k) => cells[i + k] ?? <i key={`empty${k}`} className="hex empty" aria-hidden="true" />));
+    i += size;
+  }
+  return <div className="comb">{rows.map((r, i) => <div key={i}>{r}</div>)}</div>;
+}
