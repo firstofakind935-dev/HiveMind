@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { Approval, ChangeRecord, ConflictFile, SyncInfo, SyncStatus } from './shared/types.js';
 import { Git, GitError } from './git.js';
 import { blockedReason, foldPath, isProtected, MAX_FILE_BYTES, RECORD_DIR } from './policy.js';
@@ -410,6 +410,11 @@ export class SyncEngine extends EventEmitter {
   }
 
   // ---- conflicts ------------------------------------------------------------
+
+  async projectName(): Promise<string> {
+    const url = await this.git.text(['remote', 'get-url', 'origin'], { allowFail: true });
+    return oneLine(normalizeUrl(url).split(/[/:]/).pop() ?? '', 60) || basename(this.folder);
+  }
 
   async inMerge(): Promise<boolean> { return existsSync(join(dirname(this.store.dir), 'MERGE_HEAD')); }
 

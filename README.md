@@ -1,1 +1,99 @@
 # HiveMind
+
+Several people work on one project. Each has a full copy of the folder and their own AI.
+You can only prompt your own AI, with your own subscription. No API keys.
+
+- A private Git repo carries the files, so sync works even when the host is offline.
+- The host's app also runs a small live server: shared console, who is online, "go pull" notes.
+- Supported AIs: Claude Code and Codex.
+
+## Set up each PC
+
+You need [Node.js](https://nodejs.org) 20 or newer, [Git](https://git-scm.com), and at least one AI.
+
+### 1. Git login
+
+Use a **private** repo and give each person access with their own account.
+Check that this works in a terminal without asking for a password:
+
+```
+git ls-remote <private-git-url>
+```
+
+- **Windows:** Git for Windows comes with a login window. Run the command once and log in.
+- **Mac:** run `xcode-select --install` if Git is missing. Then use GitHub CLI (`brew install gh`, `gh auth login`, `gh auth setup-git`) or an SSH key.
+
+### 2. AI login
+
+| AI | Install | Log in |
+|----|---------|--------|
+| Claude Code | [Setup guide](https://code.claude.com/docs/en/setup) | `claude auth login` |
+| Codex | `npm install -g @openai/codex` | `codex login` (pick ChatGPT) |
+
+### 3. HiveMind
+
+Same on Windows (PowerShell) and Mac (Terminal):
+
+```
+git clone <address of this repo> hivemind
+cd hivemind
+npm install
+npm link
+```
+
+If `npm link` says permission denied on a Mac, install Node with `brew install node` and try again.
+If PowerShell blocks `hivemind`, type `hivemind.cmd` instead.
+
+## Use it
+
+**Host.** Pick a folder: your project with an empty repo, or an empty folder with a repo that has files.
+
+```
+hivemind host --folder ./shop --repo <private-git-url> --name Ana --bind <your LAN or Tailscale IP>
+```
+
+It prints the join command. Send that to your team in private.
+Without `--bind`, only your own PC can connect.
+
+**Everyone else.** Use a new, empty folder:
+
+```
+hivemind join 100.64.0.5:4747 --code <code> --repo <private-git-url> --folder ./shop --name Ben
+```
+
+**Next time.** Guests run this, whether the host is online or not:
+
+```
+hivemind open --folder ./shop
+```
+
+The host runs the same `hivemind host` command again. The join code stays the same. Add `--new-code` to change it.
+
+The page opens in your browser. Keep its link to yourself.
+
+Windows may ask to allow Node through the firewall when you host. Allow private networks only.
+
+## Good to know
+
+- **Conflicts.** If two people change the same lines, sync stops and shows both. Pick one, edit, or ask your AI. Copies stay in Git under `refs/hivemind/backup/`.
+- **Instruction files.** Changes from others to `INSTRUCTIONS.md`, `CLAUDE.md` or `AGENTS.md` need your yes. If you keep yours, your version becomes the shared one.
+- **Hand edits** sync after 15 quiet seconds. If you edit while your AI is working, your edits are saved under its change.
+- **Undo** adds a new commit that reverses a change, for everyone.
+- **Private work** with Git stays possible. Stay on the same branch.
+
+## Safety
+
+- **Do not expose the live server to the internet.** Use your LAN or [Tailscale](https://tailscale.com). It is not encrypted by itself; Tailscale adds that.
+- Everyone in the project can read all prompts and AI answers, live and in the repo. Don't type secrets.
+- Never synced, in or out: `.claude/`, `.codex/`, `.agents/`, `.mcp.json`, any `.env` file, keys, `.npmrc`, `node_modules`, links, inner Git repos, files over 50 MB. If the repo already holds one of these (also `.env.example`), HiveMind refuses it until someone removes it.
+- Your AI has no shell and can only touch the project folder. It can't run tests or install packages; you do that.
+- HiveMind checks file names, not what is inside. Only work with people you trust, and look at the diff before you run code they or their AI wrote.
+
+## Develop
+
+```
+npm test
+```
+
+Try it with no AI login: set `HIVEMIND_FAKE_AI=1` before starting. The Fake AI obeys lines such as `write notes.txt hello`.
+Design notes: [docs/DESIGN.md](docs/DESIGN.md).

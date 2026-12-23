@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AiId, AppState, ChangeRecord, ConflictFile, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
 import { client, useClient } from './client.ts';
-import { Cell, Diff, personColor, when } from './parts.tsx';
+import { Cell, Diff, Rich, personColor, when } from './parts.tsx';
 
 type Run = <K extends keyof UiCalls>(name: K, args: UiCalls[K]['args']) => Promise<UiCalls[K]['result'] | undefined>;
 
@@ -83,10 +83,9 @@ function Top({ state, run }: { state: AppState; run: Run }) {
 function News({ items, run }: { items: ChangeRecord[]; run: Run }) {
   return (
     <section className="panel news">
-      <h2>{items.length === 1 ? '1 change' : `${items.length} changes`} since you were last here</h2>
+      <div className="row"><h2>{items.length === 1 ? '1 change' : `${items.length} changes`} since you were last here</h2><button onClick={() => void run('ackSeen', {})}>Got it</button></div>
       <ul>{items.slice(0, 6).map((r) => <li key={r.id}><Cell name={r.user} id={r.userId} /><span><b>{r.user}{r.ai ? ` with ${r.ai}` : ''}</b> {first(r.summary)}</span></li>)}</ul>
       {items.length > 6 && <p>And {items.length - 6} more in the change list.</p>}
-      <button onClick={() => void run('ackSeen', {})}>Got it</button>
     </section>
   );
 }
@@ -101,6 +100,12 @@ function Console({ events }: { events: ConsoleEvent[] }) {
     for (const e of events) { const k = `${e.userId}:${e.user}:${e.runId}`; const list = map.get(k); if (list) list.push(e); else map.set(k, [e]); }
     return [...map.entries()];
   }, [events]);
+  useEffect(() => {
+    const b = box.current!;
+    const watch = new ResizeObserver(() => { if (stick.current) b.scrollTop = b.scrollHeight; });
+    watch.observe(b);
+    return () => watch.disconnect();
+  }, []);
   useLayoutEffect(() => { if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight; }, [events]);
   return (
     <div className="console" ref={box} tabIndex={0} aria-label="Prompts and AI output" onScroll={(e) => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 60; }}>
@@ -122,7 +127,7 @@ function RunBlock({ list }: { list: ConsoleEvent[] }) {
       <header><Cell name={user} id={userId} /><b>{user}</b><span>{ai}</span><time dateTime={time}>{when(time)}</time></header>
       {groups.map((g) => g[0]!.kind === 'tool'
         ? <ul key={g[0]!.id} className="tools">{g.map((e) => <li key={e.id}>{e.text}</li>)}</ul>
-        : <p key={g[0]!.id} className={`line ${g[0]!.kind}`}>{g[0]!.text}</p>)}
+        : <p key={g[0]!.id} className={`line ${g[0]!.kind}`}>{g[0]!.kind === 'text' ? <Rich text={g[0]!.text} /> : g[0]!.text}</p>)}
     </article>
   );
 }
@@ -138,7 +143,7 @@ function PromptBox({ state, run }: { state: AppState; run: Run }) {
   return (
     <form className="prompt" style={personColor(state.me.userId)} onSubmit={(e) => { e.preventDefault(); void send(); }}>
       <label htmlFor="ask">Ask my AI</label>
-      <textarea id="ask" rows={3} value={text} placeholder={held || `What should ${ai?.label ?? 'your AI'} do?`} disabled={!!held}
+      <textarea id="ask" rows={held ? 1 : 3} value={text} placeholder={held || `What should ${ai?.label ?? 'your AI'} do?`} disabled={!!held}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
       <div className="row">

@@ -30,3 +30,8 @@ export function Diff({ text }: { text: string }) {
   }
   return <pre className="diff" tabIndex={0}>{rows}</pre>;
 }
+
+/** Bold and code only. Everything stays text, never HTML. */
+export function Rich({ text }: { text: string }) {
+  return <>{text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((s, i) => (i % 2 === 0 ? s : s.startsWith('`') ? <code key={i}>{s.slice(1, -1)}</code> : <b key={i}>{s.slice(2, -2)}</b>))}</>;
+}

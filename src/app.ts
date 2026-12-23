@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, sep } from 'node:path';
+import { join, sep } from 'node:path';
 import type { AiAdapter } from './adapters/types.js';
 import type { AiInfo, AppState, ChangeRecord, ConflictFile, ConsoleEvent, ConsoleKind, UiCalls } from './shared/types.js';
 import { LiveClient } from './live.js';
@@ -45,6 +45,7 @@ export class HiveApp extends EventEmitter {
   private markSince = 0;
   private stateTimer: NodeJS.Timeout | null = null;
   private closed = false;
+  private project = '';
 
   constructor(private readonly options: AppOptions) {
     super();
@@ -62,6 +63,7 @@ export class HiveApp extends EventEmitter {
 
   async start(): Promise<void> {
     this.release = this.store.lock();
+    this.project = await this.engine.projectName();
     if (!this.store.data.lastSeen) {
       const head = await this.engine.git.sha('HEAD');
       if (head) this.store.update({ lastSeen: head });
@@ -313,7 +315,7 @@ export class HiveApp extends EventEmitter {
   state(): AppState {
     const l = this.options.live;
     return {
-      me: this.me, project: basename(this.engine.folder), folder: this.engine.folder,
+      me: this.me, project: this.project, folder: this.engine.folder,
       ais: this.ais, currentAi: this.adapter.id, aiRunning: !!this.running, aiStopping: this.running?.signal.aborted ?? false,
       sync: this.engine.info, approval: this.engine.approval, conflict: this.conflict,
       live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l?.joinCode ?? null },

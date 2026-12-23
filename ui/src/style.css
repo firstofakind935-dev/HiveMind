@@ -56,7 +56,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .work { display: flex; flex-direction: column; min-height: 0; gap: 12px; }
 aside { display: flex; flex-direction: column; min-height: 0; background: var(--sheet); border-radius: 14px; overflow: hidden; }
 
-.console { flex: 1; min-height: 120px; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 4px; }
+.console { flex: 1; min-height: 90px; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 4px; }
 .empty { margin: auto; max-width: 36ch; text-align: center; color: var(--soft); padding: 24px; }
 .empty h2 { color: var(--ink); font-size: 20px; }
 .run { background: var(--sheet); border-radius: 4px 14px 14px 14px; padding: 12px 16px 14px; }
@@ -68,21 +68,24 @@ aside { display: flex; flex-direction: column; min-height: 0; background: var(--
 .line.prompt { font-size: 18px; line-height: 1.4; font-weight: 600; margin-top: 0; }
 .line.status { color: var(--soft); }
 .line.error { color: var(--bad); }
+.line code { background: var(--well); border-radius: 4px; padding: 0 4px; }
 .tools { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .tools li { font: 13px/1.5 var(--mono); background: var(--well); border-radius: 5px; padding: 1px 7px; overflow-wrap: anywhere; }
 
-.prompt:is(form) { background: var(--sheet); border-radius: 14px; padding: 12px 16px 14px; display: grid; gap: 8px; }
+.prompt:is(form) { background: var(--sheet); border-radius: 14px; padding: 12px 16px 14px; display: grid; gap: 8px; flex: none; }
 .prompt label { font-weight: 650; }
 .prompt .row > :last-child { margin-left: auto; }
 .prompt .go, .prompt .stop { padding-inline: 22px; }
 .prompt .strip { background: var(--well); }
 
-.panel { background: var(--sheet); border-radius: 14px; padding: 16px; display: grid; gap: 10px; max-height: 62%; overflow: auto; flex: none; }
+.panel { background: var(--sheet); border-radius: 14px; padding: 16px; display: grid; gap: 10px; overflow: auto; flex: 0 1 auto; min-height: 200px; }
 .panel h2 { font-size: 20px; line-height: 1.25; }
 .panel h3 { font-size: 15px; margin-bottom: 6px; overflow-wrap: anywhere; }
+.panel .diff { max-height: 240px; }
+.panel.news { min-height: 0; flex: none; max-height: 40%; }
 .panel.ask { border: 2px solid var(--honey); }
 .news li { display: flex; gap: 10px; align-items: center; padding: 3px 0; overflow-wrap: anywhere; }
-.news button { justify-self: start; }
+.news .row { justify-content: space-between; }
 .clash { display: grid; gap: 8px; justify-items: start; border-top: 1px solid var(--edge); padding-top: 10px; }
 .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
 .sides > div, .combined { display: grid; gap: 6px; justify-items: start; min-width: 0; width: 100%; align-content: start; }
