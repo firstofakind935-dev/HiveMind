@@ -1,6 +1,6 @@
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Access, AiId, AiNote } from './shared/types.js';
+import type { Access, AiId, AiNote, AiUsage, KeySpend } from './shared/types.js';
 import { newId } from './util.js';
 
 /** Kept in .git/hivemind, so it can never sync. */
@@ -18,6 +18,11 @@ export interface LocalState {
   sessions: Partial<Record<AiId, string>>;
   ai: AiId | null;
   access: Partial<Record<AiId, Access>>;
+  models: Partial<Record<AiId, { model: string | null; effort: string | null }>>;
+  usage: Partial<Record<AiId, AiUsage>>;
+  spent: Partial<Record<AiId, KeySpend>>;
+  /** The AIs report totals for a whole chat. This is the last total, to work out one run's share. */
+  counted: Partial<Record<AiId, KeySpend & { session: string }>>;
   autoOverflow: boolean;
   /** Most one run may spend on an API key, where the AI supports a limit. */
   budgetUsd: number | null;
@@ -35,7 +40,7 @@ export class StateStore {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const fresh: LocalState = {
       userId: newId(8), name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
-      sessions: {}, ai: null, access: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null,
+      sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null,
     };
     let saved: Partial<LocalState> = {};
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<LocalState>; } catch { /* first run */ }

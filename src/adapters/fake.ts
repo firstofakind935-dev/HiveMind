@@ -4,6 +4,8 @@ import { askApp } from '../team.js';
 import { isInside, newId } from '../util.js';
 import type { AiAdapter } from './types.js';
 
+const limits = (usedPercent: number) => [{ label: '5 hours', usedPercent, resetsAt: new Date(Date.now() + 3 * 3_600_000).toISOString() }, { label: 'Week', usedPercent: 40, resetsAt: null }];
+
 /**
  * A pretend AI for tests and for trying the app. It obeys lines in the user's request:
  *   write <file> <text>   delete <file>   wait <ms>   fail   limit   note <text>   team
@@ -13,6 +15,9 @@ export const fake: AiAdapter = {
   id: 'fake',
   label: 'Fake AI',
   check: () => Promise.resolve({ ready: true, message: '' }),
+  models: () => Promise.resolve([{ id: 'fast', label: 'Fast', efforts: ['low', 'high'] }, { id: 'smart', label: 'Smart', efforts: ['low', 'high', 'max'] }]),
+  usageIsFree: false,
+  usage: () => Promise.resolve(limits(10)),
   async run({ folder, prompt, session, signal, onEvent, apiKey, teamFile }) {
     const id = session ?? newId(8);
     const request = prompt.slice(prompt.lastIndexOf('<request>') + 9, prompt.lastIndexOf('</request>'));
@@ -39,6 +44,6 @@ export const fake: AiAdapter = {
     if (notes) onEvent('text', notes);
     const summary = `Changed ${count} file${count === 1 ? '' : 's'}.`;
     onEvent('text', summary);
-    return { ok: true, summary, session: id, error: null };
+    return { ok: true, summary, session: id, error: null, limits: apiKey ? undefined : limits(20), totalUsd: 0.25 };
   },
 };

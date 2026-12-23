@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import type { AiAdapter, AiResult } from './adapters/types.js';
-import type { Access, AiId, AiInfo, AiNote, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, ConsoleKind, UiCalls } from './shared/types.js';
+import type { Access, AiId, AiInfo, AiLimit, AiModel, AiNote, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, ConsoleKind, KeySpend, UiCalls } from './shared/types.js';
+import { sharedEfforts } from './shared/types.js';
 import { MAX_CHAT } from './hub.js';
 import { hideKeys, KeyStore } from './keys.js';
 import { LiveClient } from './live.js';
@@ -44,6 +45,8 @@ export class HiveApp extends EventEmitter {
   private readonly engine: SyncEngine;
   private readonly live: LiveClient | null;
   private ais: AiInfo[];
+  private models: Partial<Record<AiId, AiModel[]>> = {};
+  private reading: AbortController | null = null;
   private running: AbortController | null = null;
   private runDone: Promise<void> = Promise.resolve();
   private syncQueued = false;
@@ -71,8 +74,20 @@ export class HiveApp extends EventEmitter {
   private get store() { return this.engine.store; }
   private get me() { return { name: this.store.data.name, userId: this.store.data.userId }; }
   private describe(a: AiAdapter, check: { ready: boolean; message: string }): AiInfo {
-    const { sessions, access } = this.store.data;
-    return { id: a.id, label: a.label, ...check, hasSession: !!sessions[a.id], access: access[a.id] ?? 'account', keySaved: this.keys.get(a.id) !== null };
+    const { sessions, access, models, usage, spent } = this.store.data;
+    return {
+      models: this.models[a.id] ?? [], model: models[a.id]?.model ?? null, effort: models[a.id]?.effort ?? null,
+      usage: usage[a.id] ?? null, usageIsFree: a.usageIsFree, spent: spent[a.id] ?? null, id: a.id, label: a.label, ...check, hasSession: !!sessions[a.id], access: access[a.id] ?? 'account', keySaved: this.keys.get(a.id) !== null };
+  }
+  private redescribe(): void {
+    this.ais = this.ais.map((x) => this.describe(this.options.adapters.find((a) => a.id === x.id)!, { ready: x.ready, message: x.message }));
+    this.changed();
+  }
+  /** What teammates see: the AI, and the model if I picked one. */
+  private get aiName(): string {
+    const { id, label } = this.adapter;
+    const model = this.store.data.models[id]?.model;
+    return model ? oneLine(`${label}, ${this.models[id]?.find((m) => m.id === model)?.label ?? model}`, 40) : label;
   }
   private get adapter(): AiAdapter {
     return this.options.adapters.find((a) => a.id === this.store.data.ai) ?? this.options.adapters[0]!;
@@ -117,6 +132,7 @@ export class HiveApp extends EventEmitter {
     for (const t of this.timers) clearInterval(t);
     if (this.stateTimer) clearTimeout(this.stateTimer);
     this.running?.abort();
+    this.reading?.abort();
     await this.runDone;
     await this.engine.exclusive(async () => undefined);
     this.live?.close();
@@ -167,7 +183,7 @@ export class HiveApp extends EventEmitter {
   private say(runId: string, kind: ConsoleKind, text: string): void {
     const clean = hideKeys(plainText(text, 200_000)).split(this.engine.folder + sep).join('').split(this.engine.folder).join('.');
     for (let i = 0; i < clean.length || i === 0; i += 30_000) {
-      const event: ConsoleEvent = { id: newId(8), runId, time: new Date().toISOString(), user: this.me.name, userId: this.me.userId, ai: this.adapter.label, kind, text: clean.slice(i, i + 30_000) };
+      const event: ConsoleEvent = { id: newId(8), runId, time: new Date().toISOString(), user: this.me.name, userId: this.me.userId, ai: this.aiName, kind, text: clean.slice(i, i + 30_000) };
       this.remember(event);
       this.live?.console(event);
     }
@@ -179,7 +195,7 @@ export class HiveApp extends EventEmitter {
     this.emit('console', event);
   }
 
-  private tellStatus(): void { this.live?.status({ ai: this.adapter.label, aiRunning: !!this.running, sync: this.engine.info.status, task: this.task, files: this.touched }); }
+  private tellStatus(): void { this.live?.status({ ai: this.aiName, aiRunning: !!this.running, sync: this.engine.info.status, task: this.task, files: this.touched }); }
 
   // ---- my AI ----------------------------------------------------------------
 
@@ -191,6 +207,41 @@ export class HiveApp extends EventEmitter {
     }
     this.tellStatus();
     this.changed();
+    // Codex tells its limits for free, so show them right away. Claude's wait for a run or a click.
+    if (this.adapter.usageIsFree) void this.readUsage().catch(() => undefined);
+  }
+
+  private saveLimits(id: AiId, limits: AiLimit[]): void {
+    this.store.update({ usage: { ...this.store.data.usage, [id]: { limits: limits.slice(0, 8), checkedAt: new Date().toISOString() } } });
+    this.redescribe();
+  }
+
+  private async readUsage(): Promise<void> {
+    const a = this.adapter;
+    if (this.reading) throw new Error('Already checking.');
+    if ((this.store.data.access[a.id] ?? 'account') === 'key' || !this.ais.find((x) => x.id === a.id)?.ready) throw new Error('Limits need a logged-in account.');
+    const control = this.reading = new AbortController();
+    const timer = setTimeout(() => control.abort(), 30_000);
+    try {
+      const limits = await a.usage(this.engine.folder, control.signal);
+      if (!limits.length) throw new Error(`${a.label} did not report any limits.`);
+      if (!this.closed) this.saveLimits(a.id, limits);
+    } finally { clearTimeout(timer); this.reading = null; }
+  }
+
+  /** Works out what this run used, from the chat's totals before and after it. */
+  private countSpend(id: AiId, before: string | null, result: AiResult, onKey: boolean): KeySpend | null {
+    if (!result.session || (result.totalUsd === undefined && result.totalTokens === undefined)) return null;
+    const total = { usd: result.totalUsd ?? 0, tokens: result.totalTokens ?? 0 };
+    const last = this.store.data.counted[id];
+    const known = before === null ? { usd: 0, tokens: 0 } : last?.session === before ? last : null;
+    this.store.update({ counted: { ...this.store.data.counted, [id]: { session: result.session, ...total } } });
+    if (!onKey || !known) return null;
+    const share = (now: number, was: number): number => (now >= was ? now - was : now);
+    const used = { usd: share(total.usd, known.usd), tokens: share(total.tokens, known.tokens) };
+    const spent = this.store.data.spent[id] ?? { usd: 0, tokens: 0 };
+    this.store.update({ spent: { ...this.store.data.spent, [id]: { usd: spent.usd + used.usd, tokens: spent.tokens + used.tokens } } });
+    return used;
   }
 
   private async checkAi(a: AiAdapter): Promise<AiInfo> {
@@ -198,6 +249,10 @@ export class HiveApp extends EventEmitter {
     const key = this.keys.get(a.id);
     const result = access === 'key' && !key ? { ready: false, message: 'Add your API key in Settings.' }
       : await a.check(this.engine.folder, access === 'key' || this.payWithKey).catch((e: unknown) => ({ ready: false, message: errorText(e) }));
+    if (result.ready && !this.models[a.id]?.length) {
+      // Without a list the AI still runs on its default model.
+      void a.models(this.engine.folder).then((list) => { this.models[a.id] = list; if (!this.closed) { this.redescribe(); this.tellStatus(); } }).catch(() => undefined);
+    }
     const info = this.describe(a, result);
     this.ais = this.ais.map((x) => (x.id === a.id ? info : x));
     this.changed();
@@ -294,7 +349,9 @@ export class HiveApp extends EventEmitter {
       if (team) bridge = await this.openBridge(runId);
       const prompt = buildPrompt(onKey ? `Your last run was cut short by a usage limit. Check what is already done, then finish this:\n${text}` : text,
         lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team);
+      const pick = this.store.data.models[adapter.id];
       const run = (session: string | null): Promise<AiResult> => adapter.run({
+        model: pick?.model ?? null, effort: pick?.effort ?? null,
         folder: this.engine.folder, prompt, session, signal, apiKey, budgetUsd: this.store.data.budgetUsd, teamFile: bridge?.file ?? null,
         onEvent: (kind, t) => {
           this.say(runId, kind, t);
@@ -302,12 +359,16 @@ export class HiveApp extends EventEmitter {
           if (file && !this.touched.includes(file) && this.touched.length < 50) { this.touched.push(file); this.tellStatus(); }
         },
       }).catch((e: unknown) => ({ ok: false, summary: '', session, error: errorText(e) }));
-      let result = await run(sessions[adapter.id] ?? null);
+      let before = sessions[adapter.id] ?? null;
+      let result = await run(before);
       if (result.lostSession && !signal.aborted) {
         this.say(runId, 'status', 'The earlier chat is gone, so this starts a new one.');
+        before = null;
         result = await run(null);
       }
-      if (apiKey && result.costUsd) this.say(runId, 'status', `Cost on the API key: about $${result.costUsd.toFixed(2)}.`);
+      const used = this.countSpend(adapter.id, before, result, !!apiKey);
+      if (used?.usd) this.say(runId, 'status', `Cost on the API key: about $${used.usd.toFixed(2)}.`);
+      if (result.limits?.length) this.saveLimits(adapter.id, result.limits);
       this.store.update({
         lastAiRun: result.ok ? head : lastAiRun,
         sessions: { ...this.store.data.sessions, [adapter.id]: result.session ?? undefined },
@@ -321,10 +382,10 @@ export class HiveApp extends EventEmitter {
       }
       const summary = hideKeys(plainText(result.summary, 2000)).trim() || (status === 'done' ? 'Finished without a summary' : oneLine(hideKeys(result.error ?? 'Stopped early'), 500));
       if (fix) {
-        this.fixedBy = { ai: adapter.label, prompt: hideKeys(text), summary: oneLine(summary, 800) };
+        this.fixedBy = { ai: this.aiName, prompt: hideKeys(text), summary: oneLine(summary, 800) };
         this.say(runId, 'status', 'Look at each file, then finish the conflict.');
       } else {
-        await this.engine.commitRun({ ...this.me, user: this.me.name, kind: 'ai', ai: adapter.label, prompt: hideKeys(text), summary, status });
+        await this.engine.commitRun({ ...this.me, user: this.me.name, kind: 'ai', ai: this.aiName, prompt: hideKeys(text), summary, status });
       }
     } catch (e) {
       this.say(runId, 'error', errorText(e));
@@ -334,8 +395,9 @@ export class HiveApp extends EventEmitter {
       this.payWithKey = false;
       this.task = '';
       this.touched = [];
-      this.ais = this.ais.map((a) => ({ ...a, hasSession: !!this.store.data.sessions[a.id] }));
+      this.redescribe();
       this.tellStatus();
+      if (adapter.usageIsFree && !onKey && !this.closed) void this.readUsage().catch(() => undefined);
       if (!this.closed || !fix) await this.syncAndRefresh().catch(() => undefined);
       if (goOn && !this.closed && !this.running) this.continueOnKey();
     }
@@ -359,9 +421,24 @@ export class HiveApp extends EventEmitter {
       this.idle();
       if (!this.options.adapters.some((a) => a.id === id)) throw new Error('Unknown AI.');
       this.offer = null;
+      this.reading?.abort();
       this.store.update({ ai: id }); this.tellStatus(); this.changed();
       return null;
     },
+    setModel: async ({ id, ...change }) => {
+      this.idle();
+      const now = this.store.data.models[id];
+      const model = change.model === undefined ? now?.model ?? null : change.model;
+      const effort = change.effort === undefined ? now?.effort ?? null : change.effort;
+      const known = this.models[id] ?? [];
+      const picked = known.find((m) => m.id === model);
+      if (!this.options.adapters.some((a) => a.id === id) || (change.model && !picked)) throw new Error('That model is not in the list.');
+      const efforts = picked?.efforts ?? sharedEfforts(known);
+      this.store.update({ models: { ...this.store.data.models, [id]: { model, effort: effort !== null && efforts.includes(effort) ? effort : null } } });
+      this.redescribe(); this.tellStatus();
+      return null;
+    },
+    checkUsage: async () => { await this.readUsage(); return null; },
     setAccess: async ({ id, access }) => {
       this.idle();
       const a = this.options.adapters.find((x) => x.id === id);

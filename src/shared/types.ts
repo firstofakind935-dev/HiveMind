@@ -60,7 +60,22 @@ export interface AiNote { id: string; time: string; user: string; ai: string; te
 /** account: login only. key: API key only. overflow: login first, key when its limit is hit. */
 export type Access = 'account' | 'key' | 'overflow';
 
-export interface AiInfo { id: AiId; label: string; ready: boolean; message: string; hasSession: boolean; access: Access; keySaved: boolean }
+export interface AiModel { id: string; label: string; efforts: string[] }
+/** One account limit, such as "5 hours". */
+export interface AiLimit { label: string; usedPercent: number; resetsAt: string | null }
+export interface AiUsage { limits: AiLimit[]; checkedAt: string }
+/** What runs on the API key used in this project. Claude reports dollars, Codex only tokens. */
+export interface KeySpend { usd: number; tokens: number }
+
+export interface AiInfo {
+  models: AiModel[];
+  /** null means the AI's own default. */
+  model: string | null;
+  effort: string | null;
+  usage: AiUsage | null;
+  usageIsFree: boolean;
+  spent: KeySpend | null;
+  id: AiId; label: string; ready: boolean; message: string; hasSession: boolean; access: Access; keySaved: boolean }
 
 export interface AppState {
   me: { name: string; userId: string };
@@ -88,6 +103,10 @@ export interface UiCalls {
   prompt: { args: { text: string; fixConflict?: boolean }; result: null };
   stop: { args: Record<string, never>; result: null };
   setAi: { args: { id: AiId }; result: null };
+  /** Send only what changed, so two quick picks can't undo each other. null means the default. */
+  setModel: { args: { id: AiId; model?: string | null; effort?: string | null }; result: null };
+  /** For Claude this sends one tiny message, so only a click may call it. */
+  checkUsage: { args: Record<string, never>; result: null };
   setAccess: { args: { id: AiId; access: Access }; result: null };
   /** The key goes in and never comes back out. null removes it. */
   setKey: { args: { id: AiId; key: string | null }; result: null };
@@ -106,3 +125,6 @@ export interface UiCalls {
   getInstructions: { args: Record<string, never>; result: { text: string; hash: string } };
   saveInstructions: { args: { text: string; hash: string }; result: { hash: string } };
 }
+
+/** With the default model we don't know which one runs, so offer only what every model takes. */
+export const sharedEfforts = (models: AiModel[]): string[] => (models[0]?.efforts ?? []).filter((e) => models.every((m) => m.efforts.includes(e)));

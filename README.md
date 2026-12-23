@@ -86,6 +86,14 @@ Keys are saved in `.hivemind/keys.json` in your user folder, outside every proje
 
 Claude runs on a key stop at about $5 each; change that in Settings. Codex has no such limit, so set one in your OpenAI account.
 
+## Model, effort and usage
+
+Next to your prompt box you can pick the **model** and the **effort** for each AI. They count from your next prompt, in the same chat. Teammates see which model you picked. If your plan lacks a model, the AI says so and you pick another.
+
+Below that you see how much of your account limits is used. Only you see this. It updates after each run. **Check now** is free for Codex. For Claude it sends one tiny message to its smallest model, because Claude only reports limits along with an answer. HiveMind never does that by itself.
+
+On an API key you see what HiveMind used in this project: dollars for Claude, tokens for Codex. These are estimates. Your bill is in your Anthropic or OpenAI account.
+
 ## Chat and AI notes
 
 - **Chat** goes through the host and is saved on the host's PC. It needs the host online. AIs can't see it.

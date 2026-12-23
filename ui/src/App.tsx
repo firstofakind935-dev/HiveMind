@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Access, AiId, AiInfo, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
+import { sharedEfforts } from '../../src/shared/types.ts';
 import { client, useClient } from './client.ts';
 import { Cell, Diff, Rich, personColor, when } from './parts.tsx';
 
@@ -170,12 +171,14 @@ function PromptBox({ state, run }: { state: AppState; run: Run }) {
         <select aria-label="My AI" value={state.currentAi} disabled={state.aiRunning} onChange={(e) => void run('setAi', { id: e.target.value as AiId })}>
           {state.ais.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
         </select>
+        {ai && <ModelPick ai={ai} busy={state.aiRunning} run={run} />}
         <button type="button" disabled={state.aiRunning || !ai?.hasSession} onClick={() => void run('newChat', {})}>New chat</button>
         <span className="hint">{state.waitingNotes ? `${state.waitingNotes} note${state.waitingNotes === 1 ? '' : 's'} from teammates' AIs will go with your next prompt.` : ai?.access === 'key' ? 'Paid by your API key.' : 'Everyone in the project can read your prompts.'}</span>
         {state.aiRunning
           ? <button type="button" className="stop" disabled={state.aiStopping} onClick={() => void run('stop', {})}>{state.aiStopping ? 'Stopping' : 'Stop my AI'}</button>
           : <button className="go" disabled={!text.trim() || !!held}>Send</button>}
       </div>
+      {ai?.ready && <Usage ai={ai} run={run} />}
       {ai && !ai.ready && ai.message && <p className="strip"><span>{ai.message}</span><button type="button" onClick={() => void run('recheckAi', {})}>Check again</button></p>}
     </form>
   );
@@ -382,5 +385,52 @@ function AiAccess({ ai, busy, run }: { ai: AiInfo; busy: boolean; run: Run }) {
           </form>}
       {!ai.ready && ai.message && <p className="hint">{ai.message}</p>}
     </section>
+  );
+}
+
+const EFFORT_WORDS: Record<string, string> = { xhigh: 'extra high' };
+
+function ModelPick({ ai, busy, run }: { ai: AiInfo; busy: boolean; run: Run }) {
+  if (!ai.models.length && !ai.model) return null;
+  const picked = ai.models.find((m) => m.id === ai.model);
+  const efforts = picked?.efforts ?? sharedEfforts(ai.models);
+  return (
+    <>
+      <select aria-label="Model" value={ai.model ?? ''} disabled={busy} onChange={(e) => void run('setModel', { id: ai.id, model: e.target.value || null })}>
+        <option value="">Default model</option>
+        {ai.model && !picked && <option value={ai.model}>{ai.model}</option>}
+        {ai.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+      </select>
+      {efforts.length > 0 && <select aria-label="Effort" value={ai.effort ?? ''} disabled={busy} onChange={(e) => void run('setModel', { id: ai.id, effort: e.target.value || null })}>
+        <option value="">Default effort</option>
+        {efforts.map((x) => <option key={x} value={x}>Effort: {EFFORT_WORDS[x] ?? x}</option>)}
+      </select>}
+    </>
+  );
+}
+
+function Usage({ ai, run }: { ai: AiInfo; run: Run }) {
+  const [busy, setBusy] = useState(false);
+  const spent = ai.spent && (ai.spent.usd > 0 ? `about $${ai.spent.usd.toFixed(2)}` : ai.spent.tokens > 0 ? `${ai.spent.tokens.toLocaleString()} tokens` : null);
+  const key = (ai.access === 'key' || spent) && <span>{spent ? `Used on your API key in this project: ${spent}` : 'Nothing used on your API key in this project yet.'}</span>;
+  if (ai.access === 'key') return <div className="usage">{key}</div>;
+  const check = async () => { setBusy(true); await run('checkUsage', {}); setBusy(false); };
+  return (
+    <div className="usage">
+      {ai.usage?.limits.map((l) => {
+        const over = l.resetsAt !== null && Date.parse(l.resetsAt) <= Date.now();
+        return (
+          <span key={l.label} className={!over && l.usedPercent >= 90 ? 'full' : ''}>
+            {l.label}: {over ? 'has reset' : `${l.usedPercent}% used`}
+            <i aria-hidden="true"><i style={{ width: `${over ? 0 : Math.min(100, l.usedPercent)}%` }} /></i>
+            {!over && l.resetsAt && <small>resets {when(l.resetsAt)}</small>}
+          </span>
+        );
+      })}
+      {!ai.usage && <span>Account limits show after your first run.</span>}
+      {key}
+      <button type="button" disabled={busy} onClick={() => void check()}
+        title={`${ai.usage ? `Last checked ${when(ai.usage.checkedAt)}. ` : ''}${ai.usageIsFree ? 'Free.' : 'Sends one tiny message, which uses a little of your limit.'}`}>{busy ? 'Checking' : 'Check now'}</button>
+    </div>
   );
 }

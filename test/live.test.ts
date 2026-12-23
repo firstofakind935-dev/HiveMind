@@ -389,3 +389,52 @@ describe('API keys', () => {
     expect(() => new KeyStore(t.A, join(t.A, 'home')).set('fake', KEY)).toThrow(/smaller folder/);
   });
 });
+
+describe('model and usage', () => {
+  it('uses the picked model from the next prompt, and teammates see it', async () => {
+    const t = await team(); const { app, ai } = t.ana;
+    await until(() => app.state().ais[0]!.models.length === 2, 'models');
+    for (const bad of ['nope', '--dangerously-skip-permissions']) await expect(app.calls.setModel({ id: 'fake', model: bad, effort: null })).rejects.toThrow(/not in the list/);
+    // Two quick picks: the second must not undo the first.
+    await Promise.all([app.calls.setModel({ id: 'fake', model: 'smart' }), app.calls.setModel({ id: 'fake', effort: 'max' })]);
+    await app.calls.prompt({ text: 'write m.txt x' });
+    await until(() => has(t.B, 'm.txt') && !app.state().aiRunning, 'run');
+    expect(ai.runs[0]).toMatchObject({ model: 'smart', effort: 'max' });
+    expect(t.b.store.data.models).toEqual({});
+    await until(() => t.ben.app.state().users.some((u) => u.name === 'Ana' && u.ai === 'Fake AI, Smart'), 'name');
+    // "max" doesn't exist on the other model, so it falls back.
+    await app.calls.setModel({ id: 'fake', model: 'fast', effort: 'max' });
+    expect(app.state().ais[0]).toMatchObject({ model: 'fast', effort: null });
+    await app.calls.setModel({ id: 'fake', model: null, effort: 'max' });
+    expect(app.state().ais[0]).toMatchObject({ model: null, effort: null });
+  });
+  it('shows limits after a run or a click, only to me', async () => {
+    const t = await team(); const { app } = t.ana;
+    expect(app.state().ais[0]!.usage).toBeNull();
+    await app.calls.checkUsage();
+    expect(app.state().ais[0]!.usage!.limits[0]).toMatchObject({ label: '5 hours', usedPercent: 10 });
+    await app.calls.prompt({ text: 'write u.txt x' });
+    await until(() => has(t.B, 'u.txt') && !app.state().aiRunning, 'run');
+    expect(app.state().ais[0]!.usage!.limits[0]!.usedPercent).toBe(20);
+    expect(JSON.stringify([t.ben.app.state(), t.ben.app.console])).not.toMatch(/usedPercent":20/);
+    expect(t.ana.ai.runs).toHaveLength(1);
+  });
+  it('counts only this run\'s share of a chat total, and only on the key', async () => {
+    const t = await team(); const { app, ai } = t.ana;
+    let total = 1; let session = 's1';
+    ai.run = async () => ({ ok: true, summary: 'x', session, error: null, totalUsd: total, totalTokens: 10 });
+    const go = async () => { await app.calls.prompt({ text: 'x' }); await until(() => !app.state().aiRunning, 'run'); };
+    await go();
+    expect(app.state().ais[0]!.spent).toBeNull();
+    await app.calls.setKey({ id: 'fake', key: 'sk-fake-abcdefghijklmnopqrstuvwxyz' }); await app.calls.setAccess({ id: 'fake', access: 'key' });
+    await expect(app.calls.checkUsage()).rejects.toThrow(/logged-in account/);
+    total = 1.25; await go();
+    expect(app.state().ais[0]!.spent!.usd).toBeCloseTo(0.25);
+    expect(app.console.some((e) => e.text === 'Cost on the API key: about $0.25.')).toBe(true);
+    await app.calls.newChat({}); session = 's2'; total = 0.5; await go();
+    expect(app.state().ais[0]!.spent!.usd).toBeCloseTo(0.75);
+    // A chat from before this was counted: its share is unknown, so nothing is claimed.
+    t.a.store.update({ counted: {} }); total = 9; await go();
+    expect(app.state().ais[0]!.spent!.usd).toBeCloseTo(0.75);
+  });
+});

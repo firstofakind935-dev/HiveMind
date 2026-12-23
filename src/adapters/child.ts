@@ -57,6 +57,51 @@ export function stream(name: string, args: string[], folder: string, stdin: stri
   });
 }
 
+/**
+ * Asks a JSON-RPC server that talks over stdio, such as "codex app-server", and closes it again.
+ * Answers come back in the order asked.
+ */
+export async function rpc(name: string, args: string[], folder: string, asks: { method: string; params?: object }[], signal: AbortSignal): Promise<unknown[]> {
+  const command = findCommand(name, folder);
+  if (!command) throw new Error(`${name} is not installed.`);
+  const child = spawn(command.file, [...command.args, ...args], { cwd: folder, env: childEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32' });
+  const stop = (): void => killTree(child);
+  const gone = new Promise<void>((done) => child.once('close', () => done()));
+  signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) stop();
+  child.stdin.on('error', () => { /* it exited early */ });
+  const waiting = new Map<unknown, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
+  const failAll = (e: Error): void => { for (const w of waiting.values()) w.fail(e); waiting.clear(); };
+  child.on('error', failAll);
+  child.on('close', () => failAll(new Error(signal.aborted ? `${name} took too long.` : `${name} closed early.`)));
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    try {
+      const m = JSON.parse(line) as { id?: unknown; method?: unknown; result?: unknown; error?: { message?: unknown } };
+      const w = m.method === undefined ? waiting.get(m.id) : undefined;
+      if (!w) return;
+      waiting.delete(m.id);
+      if (m.error) w.fail(new Error(String(m.error.message))); else w.ok(m.result);
+    } catch { /* not a JSON line */ }
+  });
+  let next = 1;
+  const call = (method: string, params: object = {}): Promise<unknown> => new Promise((ok, fail) => {
+    if (child.exitCode !== null || child.signalCode !== null) { fail(new Error(`${name} closed early.`)); return; }
+    waiting.set(next, { ok, fail });
+    child.stdin.write(JSON.stringify({ id: next++, method, params }) + '\n');
+  });
+  try {
+    await call('initialize', { clientInfo: { name: 'hivemind', title: 'HiveMind', version: '1' } });
+    child.stdin.write('{"method":"initialized"}\n');
+    const out: unknown[] = [];
+    for (const a of asks) out.push(await call(a.method, a.params));
+    return out;
+  } finally {
+    child.stdin.end();
+    const timer = setTimeout(stop, 3000);
+    void gone.then(() => { clearTimeout(timer); signal.removeEventListener('abort', stop); });
+  }
+}
+
 function killTree(child: ChildProcess): void {
   if (!child.pid) return;
   if (process.platform === 'win32') {

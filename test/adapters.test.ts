@@ -4,9 +4,9 @@ import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
-import { childEnv } from '../src/adapters/child.js';
-import { claude, claudeArgs } from '../src/adapters/claude.js';
-import { codex, codexArgs } from '../src/adapters/codex.js';
+import { childEnv, rpc } from '../src/adapters/child.js';
+import { claude, claudeArgs, readLimits as claudeLimits } from '../src/adapters/claude.js';
+import { codex, codexArgs, readLimits as codexLimits } from '../src/adapters/codex.js';
 import { TeamBridge } from '../src/team.js';
 import { FileTools } from '../src/mcp-files.js';
 import { buildPrompt } from '../src/prompt.js';
@@ -32,10 +32,12 @@ function install(name: string, body: string) {
 }
 
 const events: [string, string][] = [];
-const run = (project: string, prompt: string, extra: Partial<{ session: string; signal: AbortSignal; apiKey: string; budgetUsd: number }> = {}) => {
+const run = (project: string, prompt: string, extra: Partial<{ session: string; signal: AbortSignal; apiKey: string; budgetUsd: number; model: string; effort: string }> = {}) => {
   events.length = 0;
-  return { folder: project, prompt, session: extra.session ?? null, signal: extra.signal ?? new AbortController().signal, apiKey: extra.apiKey ?? null, budgetUsd: extra.budgetUsd ?? null, teamFile: null, onEvent: (k: string, t: string) => { events.push([k, t]); } };
+  return { folder: project, prompt, session: extra.session ?? null, signal: extra.signal ?? new AbortController().signal, apiKey: extra.apiKey ?? null, budgetUsd: extra.budgetUsd ?? null, teamFile: null, model: extra.model ?? null, effort: extra.effort ?? null, onEvent: (k: string, t: string) => { events.push([k, t]); } };
 };
+/** Copied from a real run of Claude Code 2.1.357. */
+const REAL_LIMITS = `{type:'rate_limit_event',rate_limit_info:{status:'allowed',resetsAt:1798050000,rateLimitType:'five_hour',unifiedWindows:{five_hour:{utilization:0.09,resetsAt:1798050000,status:'allowed'},seven_day:{utilization:0.15,resetsAt:1798178400,status:'allowed'}}}}`;
 const NASTY = '--dangerously-skip-permissions "; touch pwned & calc `id` $(id) %PATH%\nline two';
 
 describe('child process', () => {
@@ -89,6 +91,22 @@ say({type:'result',subtype:'success',is_error:false,result:'All done'});});`;
     expect(seen).toMatchObject({ key: 'chosen', keys: ['ANTHROPIC_API_KEY'] });
     expect(seen.args[seen.args.indexOf('--max-budget-usd') + 1]).toBe('3'); expect(seen.args.join(' ')).not.toContain('chosen');
   });
+  it('passes the chosen model and effort, and reads limits and the chat total', async () => {
+    const { project, log } = install('claude', `let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{fs.writeFileSync(LOG,JSON.stringify({args,b}));say(${REAL_LIMITS});say({type:'result',subtype:'success',is_error:false,result:'ok',total_cost_usd:0.5});});`);
+    const limits = [{ label: '5 hours', usedPercent: 9, resetsAt: new Date(1798050000e3).toISOString() }, { label: 'Week', usedPercent: 15, resetsAt: new Date(1798178400e3).toISOString() }];
+    expect(await claude.run(run(project, 'x', { model: 'opus', effort: 'high' }))).toMatchObject({ limits, totalUsd: 0.5, limitHit: false });
+    const seen = () => JSON.parse(readFileSync(log, 'utf8')) as { args: string[]; b: string };
+    expect(seen().args[seen().args.indexOf('--model') + 1]).toBe('opus'); expect(seen().args[seen().args.indexOf('--effort') + 1]).toBe('high');
+    expect((await claude.run(run(project, 'x', { apiKey: 'k' }))).limits).toBeUndefined();
+    expect(seen().args).not.toContain('--model');
+    expect(await claude.usage(project, AbortSignal.timeout(10_000))).toEqual(limits);
+    expect(seen().args).toEqual(expect.arrayContaining(['--restricted', '--no-session-persistence', 'haiku'])); expect(seen().args[seen().args.indexOf('--tools') + 1]).toBe('');
+  });
+  it('shows a full limit after a refusal, and survives odd data', () => {
+    expect(claudeLimits({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: 1798050000 })).toMatchObject([{ label: '5 hours', usedPercent: 100 }]);
+    expect(claudeLimits({ unifiedWindows: { seven_day_opus: { utilization: 0.5 } } })).toEqual([{ label: 'Week opus', usedPercent: 50, resetsAt: null }]);
+    for (const odd of [null, 'x', {}, { unifiedWindows: { a: null, b: {} } }]) expect(claudeLimits(odd)).toEqual([]);
+  });
   it('knows when the account ran out (output copied from Claude Code 2.1.357)', async () => {
     const { project } = install('claude', `process.stdin.resume();say({type:'system',subtype:'init',session_id:'11111111-1111-1111-1111-111111111111'});say({type:'rate_limit_event',rate_limit_info:{status:'rejected',rateLimitType:'five_hour'}});say({type:'result',subtype:'success',is_error:true,api_error_status:429,result:"You've hit your 5-hour limit"});process.exit(1)`);
     expect(await claude.run(run(project, 'x'))).toMatchObject({ ok: false, limitHit: true, error: "You've hit your 5-hour limit" });
@@ -122,6 +140,18 @@ say({type:'item.completed',item:{type:'agent_message',text:'Done it'}});say({typ
     expect(seen.b.endsWith(NASTY)).toBe(true); expect(seen.args.join(' ')).not.toContain('pwned');
     expect(seen.args).toEqual(expect.arrayContaining(['--disable', 'shell_tool', 'view_image']));
     expect(events).toEqual([['tool', 'write_file a.txt'], ['text', 'Done it']]);
+  });
+  it('reads models and limits from the app server (answers copied from Codex 0.180.0)', async () => {
+    const { project } = install('codex', `require('readline').createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(process.env.HANG==='1'||!m.id)return;
+say({method:'configWarning',params:{}});if(m.method==='initialize')say({id:m.id,result:{}});
+if(m.method==='model/list')say({id:m.id,result:{data:[{id:'a',model:'gpt-a',displayName:'GPT-A',hidden:false,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'ultra'},{reasoningEffort:'persistent'}]},{id:'b',model:'gpt-b',displayName:'B',hidden:true,supportedReasoningEfforts:[]}]}});
+if(m.method==='account/rateLimits/read')say(process.env.OUT==='1'?{id:m.id,error:{code:-32600,message:'codex account authentication required to read rate limits'}}:{id:m.id,result:{rateLimits:{limitId:'codex',primary:{usedPercent:12,windowDurationMins:300,resetsAt:1798123746},secondary:{usedPercent:34,windowDurationMins:10080,resetsAt:null}},rateLimitsByLimitId:{codex:{limitId:'codex',primary:{usedPercent:12}},x:{limitId:'x',limitName:'Spark',primary:{usedPercent:5,windowDurationMins:300,resetsAt:null},secondary:null}}}});});`);
+    const soon = () => AbortSignal.timeout(10_000);
+    expect(await codex.models(project)).toEqual([{ id: 'gpt-a', label: 'GPT-A', efforts: ['low'] }]);
+    expect(await codex.usage(project, soon())).toEqual([{ label: '5 hours', usedPercent: 12, resetsAt: new Date(1798123746e3).toISOString() }, { label: 'Week', usedPercent: 34, resetsAt: null }, { label: 'Spark, 5 hours', usedPercent: 5, resetsAt: null }]);
+    process.env.OUT = '1'; await expect(codex.usage(project, soon())).rejects.toThrow(/authentication required/);
+    process.env.HANG = '1'; await expect(codex.usage(project, AbortSignal.timeout(400))).rejects.toThrow(/too long/);
+    for (const odd of [null, {}, { rateLimits: null }, { rateLimits: { primary: null } }]) expect(codexLimits(odd)).toEqual([]);
   });
   it('uses a chosen key, and knows when the account ran out (output copied from Codex 0.180.0)', async () => {
     const { project, log } = install('codex', `if(args[0]==='features'){console.log('shell_tool stable true');process.exit()}process.stdin.resume();fs.writeFileSync(LOG,JSON.stringify([process.env.CODEX_API_KEY,process.env.OPENAI_API_KEY]));say({type:'turn.failed',error:{message:'You\u2019ve hit your usage limit. Try again at 3:18 PM.'}});process.exit(1)`);
@@ -164,7 +194,7 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
     const env = { ...childEnv(), CODEX_HOME: w.dir('home'), NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' };
     const list = await new Promise<string>((ok) => { let o = ''; const c = spawn(realCodex!.file, [...realCodex!.args, 'features', 'list'], { env }); c.stdout.on('data', (d) => { o += d; }); c.on('close', () => ok(o)); });
     const go = (session: string | null) => new Promise<{ thread: string; code: number | null; err: string }>((ok) => {
-      const args = codexArgs(project, list.split('\n').map((l) => l.split(/\s+/)[0]!), session, bridge.file, join(process.cwd(), 'dist', 'mcp-files.js'), join(process.cwd(), 'dist', 'mcp-team.js'));
+      const args = codexArgs(project, list.split('\n').map((l) => l.split(/\s+/)[0]!), session, bridge.file, join(process.cwd(), 'dist', 'mcp-files.js'), join(process.cwd(), 'dist', 'mcp-team.js'), session ? { model: 'gpt-6.2-astra', effort: 'medium' } : { model: 'gpt-6.2-sol', effort: 'high' });
       args.splice(1, 0, '-c', 'model_provider="mock"', '-c', 'model_providers.mock.name="mock"', '-c', `model_providers.mock.base_url="${base}"`, '-c', 'model_providers.mock.wire_api="responses"');
       const c = spawn(realCodex!.file, [...realCodex!.args, ...args], { cwd: project, env });
       let thread = ''; let err = '';
@@ -184,6 +214,12 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
     const second = await go(first.thread);
     expect(second.thread).toBe(first.thread);
     expect(requests.at(-1)).toContain('good.txt');
+    // The picked model really is the one asked for, also after a switch in the same chat.
+    const asked = (b: string) => { const o = JSON.parse(b) as { model: string; reasoning?: { effort?: string } }; return [o.model, o.reasoning?.effort]; };
+    expect(asked(requests[0]!)).toEqual(['gpt-6.2-sol', 'high']); expect(asked(requests.at(-1)!)).toEqual(['gpt-6.2-astra', 'medium']);
+    process.env.CODEX_HOME = w.dir('home');
+    expect((await codex.models(project)).length).toBeGreaterThan(0);
+    await expect(rpc('codex', ['app-server'], project, [{ method: 'account/rateLimits/read' }], AbortSignal.timeout(20_000))).rejects.toThrow(/authentication/);
     model.close(); await bridge.close();
   });
 });

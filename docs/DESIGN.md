@@ -45,3 +45,7 @@ used through its official CLI and their own login, or an API key if they choose.
 - **API keys** are opt-in per AI and project. The page can set or remove a key but never read it. Keys that show
   up in prompts, output, chat or records are blanked. Overflow starts a second run in the same AI session.
   Waiting inside the first run would have held up everyone's sync.
+- **Models** can only be picked from the adapter's own list, so page input never becomes a free-form flag. Codex's list and
+  limits come from `codex app-server`; "ultra" and "persistent" effort are hidden because they need features that are off.
+- **Usage** for Claude arrives in `rate_limit_event` of a run. There is no free way to read it, so only a run or a click does.
+- **Cost** totals from both AIs cover the whole chat. `counted` in the local state keeps the last total to find one run's share.
