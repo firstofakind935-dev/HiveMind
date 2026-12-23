@@ -193,8 +193,9 @@ export class SyncEngine extends EventEmitter {
   }
 
   private async countUnpushed(): Promise<void> {
-    if (!(await this.git.sha('HEAD'))) { this.info.unpushed = 0; return; }
-    const range = (await this.git.sha(this.remoteRef)) ? `${this.remoteRef}..HEAD` : 'HEAD';
+    const [head, remote] = [await this.git.sha('HEAD'), await this.git.sha(this.remoteRef)];
+    if (!head || head === remote) { this.info.unpushed = 0; return; }
+    const range = remote ? `${this.remoteRef}..HEAD` : 'HEAD';
     this.info.unpushed = Number(await this.git.text(['rev-list', '--count', range]));
   }
 
@@ -203,7 +204,7 @@ export class SyncEngine extends EventEmitter {
   /** Stages every file that may sync. Returns the staged paths. */
   private async stage(): Promise<string[]> {
     const candidates = new Set(await this.git.list(['ls-files', '-z', '-m', '-d', '-o', '--exclude-standard']));
-    const tracked = new Map((await this.git.list(['ls-files', '-z'])).map((p) => [foldPath(p), p]));
+    const tracked = new Map((candidates.size ? await this.git.list(['ls-files', '-z']) : []).map((p) => [foldPath(p), p]));
     const skipped: SyncInfo['skipped'] = [];
     const add: string[] = [];
     for (const path of candidates) {
@@ -244,9 +245,10 @@ export class SyncEngine extends EventEmitter {
   private async commitManual(): Promise<void> {
     // A folder that is still waiting for its first pull has nothing of its own yet.
     if (!(await this.git.sha('HEAD')) && (await this.git.sha(this.remoteRef))) return;
-    const files = (await this.stage()).filter((p) => !p.startsWith(RECORD_DIR + '/'));
+    const staged = await this.stage();
+    const files = staged.filter((p) => !p.startsWith(RECORD_DIR + '/'));
     if (!files.length) {
-      if (!(await this.git.ok(['diff', '--cached', '--quiet']))) await this.git.run(['commit', '-q', '-m', 'Save change records']);
+      if (staged.length) await this.git.run(['commit', '-q', '-m', 'Save change records']);
       return;
     }
     const { name, userId } = this.store.data;
@@ -306,7 +308,7 @@ export class SyncEngine extends EventEmitter {
   private async integrate(): Promise<SyncStatus> {
     const remote = await this.git.sha(this.remoteRef);
     const head = await this.git.sha('HEAD');
-    if (!remote || (head && (await this.git.ok(['merge-base', '--is-ancestor', remote, head])))) { this.approval = null; return 'idle'; }
+    if (!remote || remote === head || (head && (await this.git.ok(['merge-base', '--is-ancestor', remote, head])))) { this.approval = null; return 'idle'; }
     const problem = await this.incomingProblem(remote);
     if (problem) {
       this.approval = null;
@@ -509,6 +511,7 @@ export class SyncEngine extends EventEmitter {
 
   /** Records that arrived after a commit. */
   async recordsSince(commit: string | null): Promise<ChangeRecord[]> {
+    if (commit && commit === (await this.git.sha('HEAD'))) return [];
     if (!commit || !(await this.git.sha(commit)) || !(await this.git.sha('HEAD'))) return this.records();
     const names = await this.git.list(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', commit, 'HEAD', '--', RECORD_DIR]);
     return readRecords(this.folder, new Set(names.map((n) => n.slice(RECORD_DIR.length + 1, -5))));

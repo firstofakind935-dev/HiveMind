@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { findCommand, scrub, type Command } from './util.js';
 
 export interface GitResult { code: number; stdout: Buffer; stderr: string }
@@ -52,6 +54,26 @@ export class Git {
     return result;
   }
 
+  /** undefined means "ask git": linked worktrees and other storage formats. */
+  private readRef(ref: string, depth = 0): string | null | undefined {
+    const dir = join(this.folder, '.git');
+    try {
+      if (depth > 3 || !statSync(dir).isDirectory() || existsSync(join(dir, 'reftable'))) return undefined;
+      let text: string | null = null;
+      try { text = readFileSync(join(dir, ref), 'utf8').trim(); } catch { /* maybe packed */ }
+      if (text !== null) {
+        if (/^[0-9a-f]{40}$/.test(text)) return text;
+        const next = /^ref: (refs\/\S+)$/.exec(text)?.[1];
+        return next ? this.readRef(next, depth + 1) : undefined;
+      }
+      if (ref === 'HEAD') return undefined;
+      let packed = '';
+      try { packed = readFileSync(join(dir, 'packed-refs'), 'utf8'); } catch { /* none packed */ }
+      const line = packed.split('\n').find((l) => l.endsWith(` ${ref}`));
+      return line ? line.slice(0, 40) : null;
+    } catch { return undefined; }
+  }
+
   async text(args: string[], options?: GitOptions): Promise<string> {
     return (await this.run(args, options)).stdout.toString('utf8').trim();
   }
@@ -65,8 +87,12 @@ export class Git {
     return (await this.run(args, { allowFail: true })).code === 0;
   }
 
-  /** Commit id for a ref, or null. */
+  /** Commit id for a ref, or null. Reads the ref file when it can, since starting git is slow on Windows. */
   async sha(ref: string): Promise<string | null> {
+    if (ref === 'HEAD' || ref.startsWith('refs/')) {
+      const quick = this.readRef(ref);
+      if (quick !== undefined) return quick;
+    }
     const r = await this.run(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { allowFail: true });
     return r.code === 0 ? r.stdout.toString('utf8').trim() : null;
   }
