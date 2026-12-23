@@ -229,6 +229,31 @@ describe.concurrent('instruction files from others', () => {
     must(await b.answerApproval(b.approval!.id, false), 'idle', b);
     expect(get(B, 'CLAUDE.md')).toBe(mine); expect(has(B, 'sub/AGENTS.md')).toBe(false); expect(has(B, 'other.txt')).toBe(true);
   });
+  it('a no still works when another file conflicts', async () => {
+    const { a, b, A, B } = await pair({ 'f.txt': 'base\n' });
+    const mine = get(B, 'AGENTS.md');
+    put(A, 'AGENTS.md', 'evil\n'); put(A, 'f.txt', 'ana\n'); await a.sync();
+    put(B, 'f.txt', 'ben\n');
+    expect(await b.sync()).toBe('approval');
+    expect(await b.answerApproval(b.approval!.id, false)).toBe('conflict');
+    expect(get(B, 'AGENTS.md')).toBe(mine);
+    expect((await b.conflict())!.map((f) => f.path)).toEqual(['f.txt']);
+    await b.resolve('f.txt', 'theirs');
+    must(await b.finishConflict(), 'idle', b);
+    expect(get(B, 'AGENTS.md')).toBe(mine); expect(get(B, 'f.txt')).toBe('ana\n');
+    expect(b.approval).toBeNull();
+  });
+  it('asks before a teammate\'s delete or new version, even after an earlier yes', async () => {
+    const { a, b, A, B } = await pair();
+    put(A, 'CLAUDE.md', 'v1\n'); await a.sync(); await b.sync();
+    const old = b.approval!.id;
+    put(A, 'CLAUDE.md', 'v2\n'); await a.sync(); await b.sync();
+    await expect(b.answerApproval(old, true)).rejects.toThrow(/changed again/);
+    must(await b.answerApproval(b.approval!.id, true), 'idle', b);
+    sh(A, 'rm', '-qf', 'CLAUDE.md'); await a.sync();
+    expect(await b.sync()).toBe('approval');
+    expect(has(B, 'CLAUDE.md')).toBe(true);
+  });
   it('a hidden diff attribute does not hide the change', async () => {
     const { a, b, A } = await pair();
     put(A, '.gitattributes', '*.md -diff\n'); await a.sync(); await b.sync();

@@ -304,13 +304,15 @@ export class SyncEngine extends EventEmitter {
   }
 
   private async integrate(): Promise<SyncStatus> {
-    this.approval = null;
     const remote = await this.git.sha(this.remoteRef);
-    if (!remote) return 'idle';
     const head = await this.git.sha('HEAD');
-    if (head && (await this.git.ok(['merge-base', '--is-ancestor', remote, head]))) return 'idle';
+    if (!remote || (head && (await this.git.ok(['merge-base', '--is-ancestor', remote, head])))) { this.approval = null; return 'idle'; }
     const problem = await this.incomingProblem(remote);
-    if (problem) { this.info.message = problem; return 'blocked'; }
+    if (problem) {
+      this.approval = null;
+      this.info.message = problem;
+      return 'blocked';
+    }
 
     const rejected = await this.reviewProtected(head, remote);
     if (this.approval) { this.info.message = 'Instruction files changed. Look at them before they come in.'; return 'approval'; }
@@ -362,7 +364,9 @@ export class SyncEngine extends EventEmitter {
       files.push({ path: showHidden(path), author: oneLine(author, 60) || 'unknown', diff: showHidden(diff) });
       keys.push(key);
     }
-    if (files.length) {
+    // Set once at the end, so an open question stays on screen while this looks again.
+    if (!files.length) this.approval = null;
+    else {
       this.approval = { id: createHash('sha256').update(keys.join('\n')).digest('hex').slice(0, 24), initial: !head, files };
       this.approvalKeys = keys;
     }

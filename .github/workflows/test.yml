@@ -26,4 +26,7 @@ jobs:
       - run: npm ci --ignore-scripts
       # The real Codex program, tested against a pretend model. No login is used.
       - run: npm install -g @openai/codex@0.180.0
-      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npx vitest run --reporter=verbose
+        timeout-minutes: 5
