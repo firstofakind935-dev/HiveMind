@@ -1,0 +1,74 @@
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { AiId } from './shared/types.js';
+import { newId } from './util.js';
+
+/** Kept in .git/hivemind, so it can never sync. */
+export interface LocalState {
+  userId: string;
+  name: string;
+  branch: string;
+  /** Newest commit the user has been shown. */
+  lastSeen: string | null;
+  /** Commit the user's AI last started from. */
+  lastAiRun: string | null;
+  /** Accepted instruction files, as path:blob. */
+  trusted: string[];
+  conflictFiles: string[];
+  sessions: Partial<Record<AiId, string>>;
+  ai: AiId | null;
+  hostCode: string | null;
+  joined: { address: string; code: string } | null;
+}
+
+export class StateStore {
+  readonly dir: string;
+  data: LocalState;
+  constructor(gitDir: string, name: string, branch: string) {
+    this.dir = join(gitDir, 'hivemind');
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const fresh: LocalState = {
+      userId: newId(8), name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
+      sessions: {}, ai: null, hostCode: null, joined: null,
+    };
+    let saved: Partial<LocalState> = {};
+    try { saved = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<LocalState>; } catch { /* first run */ }
+    this.data = { ...fresh, ...saved, branch: saved.branch ?? branch };
+  }
+  private get file(): string { return join(this.dir, 'state.json'); }
+
+  static exists(gitDir: string): boolean {
+    try { readFileSync(join(gitDir, 'hivemind', 'state.json')); return true; } catch { return false; }
+  }
+
+  update(patch: Partial<LocalState>): void {
+    Object.assign(this.data, patch);
+    const temp = `${this.file}.tmp`;
+    writeFileSync(temp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
+    renameSync(temp, this.file);
+  }
+
+  /** One app per folder. Returns a release function. */
+  lock(): () => void {
+    const file = join(this.dir, 'lock');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = openSync(file, 'wx');
+        writeFileSync(fd, String(process.pid));
+        closeSync(fd);
+        return () => rmSync(file, { force: true });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        const pid = Number(readFileSync(file, 'utf8'));
+        if (isAlive(pid)) throw new Error('HiveMind is already open for this folder.');
+        rmSync(file, { force: true });
+      }
+    }
+    throw new Error('HiveMind is already open for this folder.');
+  }
+}
+
+function isAlive(pid: number): boolean {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+}

@@ -1,0 +1,37 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { isInside, newId } from '../util.js';
+import type { AiAdapter } from './types.js';
+
+/**
+ * A pretend AI for tests and for trying the app. It obeys lines in the user's request:
+ *   write <file> <text>   delete <file>   wait <ms>   fail
+ */
+export const fake: AiAdapter = {
+  id: 'fake',
+  label: 'Fake AI',
+  check: () => Promise.resolve({ ready: true, message: '' }),
+  async run({ folder, prompt, session, signal, onEvent }) {
+    const id = session ?? newId(8);
+    const request = prompt.slice(prompt.lastIndexOf('<request>') + 9, prompt.lastIndexOf('</request>'));
+    onEvent('text', 'Working on it.');
+    let count = 0;
+    for (const line of request.split('\n').map((l) => l.trim())) {
+      if (signal.aborted) break;
+      const [, verb, rest = ''] = /^(write|delete|wait|fail)\b ?(.*)$/.exec(line) ?? [];
+      if (verb === 'fail') return { ok: false, summary: '', session: id, error: 'Told to fail' };
+      if (verb === 'wait') await new Promise<void>((r) => { const t = setTimeout(r, Number(rest)); signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+      if (verb !== 'write' && verb !== 'delete') continue;
+      const [path = '', ...words] = rest.split(' ');
+      const file = resolve(folder, path);
+      if (!isInside(folder, file)) return { ok: false, summary: '', session: id, error: 'Outside the folder' };
+      onEvent('tool', `${verb} ${path}`);
+      if (verb === 'delete') rmSync(file, { force: true });
+      else { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, words.join(' ').replace(/\\n/g, '\n') + '\n'); }
+      count++;
+    }
+    const summary = `Changed ${count} file${count === 1 ? '' : 's'}.`;
+    onEvent('text', summary);
+    return { ok: true, summary, session: id, error: null };
+  },
+};

@@ -1,0 +1,182 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { ConsoleEvent, ConsoleKind, OnlineUser, SyncStatus } from './shared/types.js';
+import { newId, oneLine, plainText } from './util.js';
+
+/**
+ * The live server. It relays console text, presence and "go pull" notes.
+ * It has no message that asks anyone to run a prompt.
+ */
+export const LIVE_VERSION = 1;
+const HISTORY = 400;
+const HELLO_MS = 8000;
+const FAILS_ALLOWED = 5;
+const FAIL_WINDOW_MS = 60_000;
+const MESSAGES_PER_SECOND = 60;
+const BURST = 300;
+const MAX_USERS = 50;
+
+const KINDS: ConsoleKind[] = ['prompt', 'text', 'tool', 'status', 'error'];
+const STATUSES: SyncStatus[] = ['idle', 'syncing', 'offline', 'approval', 'conflict', 'blocked', 'error'];
+
+export const newJoinCode = (): string => randomBytes(20).toString('base64url');
+export const proof = (code: string, side: 'client' | 'server', mine: string, theirs: string): string =>
+  createHmac('sha256', code).update(`hivemind:${LIVE_VERSION}:${side}:${mine}:${theirs}`).digest('hex');
+export const sameText = (a: string, b: string): boolean => {
+  const [x, y] = [Buffer.from(a), Buffer.from(b)];
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+export function cleanEvent(o: Record<string, unknown>): Omit<ConsoleEvent, 'user' | 'userId'> | null {
+  const kind = KINDS.find((k) => k === o.kind);
+  if (!kind || typeof o.text !== 'string' || typeof o.id !== 'string' || typeof o.runId !== 'string') return null;
+  if (!/^[a-f0-9]{8,40}$/.test(o.id) || !/^[a-f0-9]{8,40}$/.test(o.runId)) return null;
+  const time = typeof o.time === 'string' && !Number.isNaN(Date.parse(o.time)) ? new Date(o.time).toISOString() : new Date().toISOString();
+  return { id: o.id, runId: o.runId, time, kind, text: plainText(o.text), ai: oneLine(typeof o.ai === 'string' ? o.ai : '', 40) };
+}
+
+interface Member extends OnlineUser { socket: WebSocket; tokens: number; refilled: number }
+
+export class Hub {
+  private readonly http: Server;
+  private readonly wss: WebSocketServer;
+  private readonly members = new Map<string, Member>();
+  private readonly fails = new Map<string, { count: number; until: number }>();
+  private readonly history: ConsoleEvent[] = [];
+  private heartbeat: NodeJS.Timeout | null = null;
+
+  constructor(private readonly code: string) {
+    this.http = createServer((_req, res) => { res.writeHead(404).end(); });
+    this.wss = new WebSocketServer({ server: this.http, path: '/live', maxPayload: 256 * 1024, perMessageDeflate: false,
+      // Web pages always send Origin; the HiveMind app never does.
+      verifyClient: ({ req }: { req: { headers: { origin?: string } } }) => !req.headers.origin });
+    this.wss.on('connection', (socket, req) => this.greet(socket, req.socket.remoteAddress ?? '?'));
+  }
+
+  listen(port: number, bind: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.http.once('error', reject);
+      this.wss.on('error', () => { /* reported through http */ });
+      this.http.listen(port, bind, () => {
+        this.http.off('error', reject);
+        const alive = new WeakSet<WebSocket>();
+        this.wss.on('connection', (s) => { alive.add(s); s.on('pong', () => alive.add(s)); });
+        this.heartbeat = setInterval(() => {
+          for (const s of this.wss.clients) { if (!alive.has(s)) { s.terminate(); continue; } alive.delete(s); s.ping(); }
+        }, 20_000);
+        this.heartbeat.unref();
+        resolve((this.http.address() as AddressInfo).port);
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    for (const s of this.wss.clients) s.terminate();
+    this.wss.close();
+    await new Promise((r) => this.http.close(r));
+  }
+
+  private greet(socket: WebSocket, ip: string): void {
+    socket.on('error', () => socket.terminate());
+    const send = (o: unknown): void => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(o)); };
+    const fail = this.fails.get(ip);
+    if (fail && fail.until > Date.now() && fail.count >= FAILS_ALLOWED) {
+      send({ type: 'refused', reason: 'Too many wrong codes. Wait a minute.' }); socket.close(4008); return;
+    }
+    if (this.members.size >= MAX_USERS) { send({ type: 'refused', reason: 'The project is full.' }); socket.close(4009); return; }
+    const nonce = randomBytes(24).toString('hex');
+    const timer = setTimeout(() => socket.close(4001), HELLO_MS);
+    socket.on('close', () => clearTimeout(timer));
+    send({ type: 'challenge', version: LIVE_VERSION, nonce });
+    socket.once('message', (data) => {
+      clearTimeout(timer);
+      const m = parse(data.toString());
+      const theirs = typeof m?.nonce === 'string' ? m.nonce : '';
+      const good = m?.type === 'hello' && /^[a-f0-9]{48}$/.test(theirs) && typeof m.proof === 'string' && sameText(m.proof, proof(this.code, 'client', theirs, nonce));
+      const name = oneLine(typeof m?.name === 'string' ? m.name : '', 40);
+      // Checked again here, so many sockets opened at once can't get extra tries.
+      const now = this.fails.get(ip);
+      if (!good || !name || (now && now.until > Date.now() && now.count >= FAILS_ALLOWED)) {
+        this.noteFail(ip); send({ type: 'refused', reason: 'Wrong join code.' }); socket.close(4003); return;
+      }
+      this.fails.delete(ip);
+      this.admit(socket, send, name, typeof m!.userId === 'string' ? m!.userId.slice(0, 64) : '', proof(this.code, 'server', nonce, theirs));
+    });
+  }
+
+  private noteFail(ip: string): void {
+    const now = Date.now();
+    for (const [k, v] of this.fails) if (v.until <= now) this.fails.delete(k);
+    const f = this.fails.get(ip);
+    this.fails.set(ip, { count: (f?.count ?? 0) + 1, until: now + FAIL_WINDOW_MS });
+  }
+
+  private admit(socket: WebSocket, send: (o: unknown) => void, wanted: string, userId: string, serverProof: string): void {
+    const names = new Set([...this.members.values()].map((m) => m.name.toLowerCase()));
+    let name = wanted;
+    for (let i = 2; names.has(name.toLowerCase()); i++) name = `${wanted} (${i})`;
+    const member: Member = { connId: newId(6), name, userId, ai: '', aiRunning: false, sync: 'idle', socket, tokens: BURST, refilled: Date.now() };
+    this.members.set(member.connId, member);
+    send({ type: 'welcome', proof: serverProof, connId: member.connId, name, history: this.history });
+    this.presence();
+    socket.on('message', (data) => {
+      const now = Date.now();
+      member.tokens = Math.min(BURST, member.tokens + ((now - member.refilled) / 1000) * MESSAGES_PER_SECOND);
+      member.refilled = now;
+      if (member.tokens < 1) return;
+      member.tokens -= 1;
+      const m = parse(data.toString());
+      if (m) this.handle(member, m);
+    });
+    socket.on('close', () => { this.members.delete(member.connId); this.presence(); });
+  }
+
+  /** The whole list of things a member can do. Anything else is dropped. */
+  private handle(from: Member, m: Record<string, unknown>): void {
+    switch (m.type) {
+      case 'console': {
+        const clean = m.event && typeof m.event === 'object' ? cleanEvent(m.event as Record<string, unknown>) : null;
+        if (!clean) return;
+        // The name comes from the connection, so nobody can speak as someone else.
+        const event: ConsoleEvent = { ...clean, user: from.name, userId: from.userId };
+        this.history.push(event);
+        if (this.history.length > HISTORY) this.history.shift();
+        this.broadcast({ type: 'console', event }, from.connId);
+        return;
+      }
+      case 'status':
+        from.ai = oneLine(typeof m.ai === 'string' ? m.ai : '', 40);
+        from.aiRunning = m.aiRunning === true;
+        from.sync = STATUSES.find((s) => s === m.sync) ?? 'idle';
+        this.presence();
+        return;
+      case 'pushed':
+        this.broadcast({ type: 'pull' }, from.connId);
+        return;
+      default:
+    }
+  }
+
+  private presence(): void {
+    this.broadcast({ type: 'presence', users: [...this.members.values()].map(({ connId, name, userId, ai, aiRunning, sync }) => ({ connId, name, userId, ai, aiRunning, sync })) });
+  }
+
+  private broadcast(o: unknown, except?: string): void {
+    const text = JSON.stringify(o);
+    for (const m of this.members.values()) {
+      if (m.connId === except || m.socket.readyState !== m.socket.OPEN) continue;
+      if (m.socket.bufferedAmount > 8 * 1024 * 1024) { m.socket.terminate(); continue; }
+      m.socket.send(text);
+    }
+  }
+}
+
+export function parse(text: string): Record<string, unknown> | null {
+  try {
+    const o: unknown = JSON.parse(text);
+    return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, unknown>) : null;
+  } catch { return null; }
+}
