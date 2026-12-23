@@ -81,7 +81,7 @@ describe.concurrent('two folders, one repo', () => {
     await a.sync();
     await expect(a.undo(rec.id)).rejects.toThrow(/same lines/);
     expect(get(A, 'f.txt')).toBe('newer\n');
-    expect(sh(A, 'status', '--porcelain')).toBe('');
+    expect(await a.git.text(['status', '--porcelain'])).toBe('');
   });
 });
 
