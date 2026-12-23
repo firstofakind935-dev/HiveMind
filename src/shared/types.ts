@@ -40,7 +40,7 @@ export interface SyncInfo {
   skipped: { path: string; reason: string }[];
 }
 
-export type ConsoleKind = 'prompt' | 'text' | 'tool' | 'status' | 'error';
+export type ConsoleKind = 'prompt' | 'text' | 'tool' | 'status' | 'error' | 'note';
 export interface ConsoleEvent {
   id: string;
   runId: string;
@@ -52,9 +52,15 @@ export interface ConsoleEvent {
   text: string;
 }
 
-export interface OnlineUser { connId: string; name: string; userId: string; ai: string; aiRunning: boolean; sync: SyncStatus }
+export interface OnlineUser { connId: string; name: string; userId: string; ai: string; aiRunning: boolean; sync: SyncStatus; task: string; files: string[] }
 
-export interface AiInfo { id: AiId; label: string; ready: boolean; message: string; hasSession: boolean }
+export interface ChatMessage { id: string; time: string; user: string; userId: string; text: string }
+export interface AiNote { id: string; time: string; user: string; ai: string; text: string }
+
+/** account: login only. key: API key only. overflow: login first, key when its limit is hit. */
+export type Access = 'account' | 'key' | 'overflow';
+
+export interface AiInfo { id: AiId; label: string; ready: boolean; message: string; hasSession: boolean; access: Access; keySaved: boolean }
 
 export interface AppState {
   me: { name: string; userId: string };
@@ -69,6 +75,10 @@ export interface AppState {
   conflict: ConflictFile[] | null;
   live: { mode: 'host' | 'guest' | 'none'; connected: boolean; address: string | null; message: string; joinCode: string | null };
   users: OnlineUser[];
+  /** Set when the account hit its limit and a key could go on. */
+  overflow: { ai: string; message: string } | null;
+  settings: { autoOverflow: boolean; budgetUsd: number | null; notes: boolean };
+  waitingNotes: number;
   changes: ChangeRecord[];
   whatsNew: ChangeRecord[];
 }
@@ -78,6 +88,12 @@ export interface UiCalls {
   prompt: { args: { text: string; fixConflict?: boolean }; result: null };
   stop: { args: Record<string, never>; result: null };
   setAi: { args: { id: AiId }; result: null };
+  setAccess: { args: { id: AiId; access: Access }; result: null };
+  /** The key goes in and never comes back out. null removes it. */
+  setKey: { args: { id: AiId; key: string | null }; result: null };
+  setSettings: { args: { autoOverflow?: boolean; budgetUsd?: number | null; notes?: boolean }; result: null };
+  overflow: { args: { accept: boolean; always?: boolean }; result: null };
+  chat: { args: { text: string }; result: null };
   newChat: { args: Record<string, never>; result: null };
   recheckAi: { args: Record<string, never>; result: null };
   sync: { args: Record<string, never>; result: null };

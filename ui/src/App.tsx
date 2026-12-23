@@ -1,14 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AiId, AppState, ChangeRecord, ConflictFile, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
+import type { Access, AiId, AiInfo, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
 import { client, useClient } from './client.ts';
 import { Cell, Diff, Rich, personColor, when } from './parts.tsx';
 
 type Run = <K extends keyof UiCalls>(name: K, args: UiCalls[K]['args']) => Promise<UiCalls[K]['result'] | undefined>;
 
 export function App() {
-  const { state, events, link } = useClient();
+  const { state, events, chat, link } = useClient();
   const [error, setError] = useState('');
-  const [side, setSide] = useState<'changes' | 'instructions'>('changes');
+  const [side, setSide] = useState<Side>('changes');
+  const unread = useUnread(chat, state?.me.userId ?? '', state?.project ?? '', side === 'chat');
   const run: Run = async (name, args) => {
     try { setError(''); return await client.call(name, args); } catch (e) { setError((e as Error).message); return undefined; }
   };
@@ -27,19 +28,38 @@ export function App() {
           {state.approval && <ApprovalPanel state={state} run={run} />}
           {state.conflict && <ConflictPanel state={state} files={state.conflict} run={run} />}
           {!state.approval && !state.conflict && state.whatsNew.length > 0 && <News items={state.whatsNew} run={run} />}
+          {state.overflow && !state.aiRunning && <OverflowPanel state={state} run={run} />}
           <Console events={events} />
           <PromptBox state={state} run={run} />
         </section>
         <aside>
           <div className="tabs" role="tablist">
-            <button role="tab" aria-selected={side === 'changes'} onClick={() => setSide('changes')}>Changes</button>
-            <button role="tab" aria-selected={side === 'instructions'} onClick={() => setSide('instructions')}>Instructions</button>
+            {(['changes', 'chat', 'instructions', 'settings'] as const).map((s) => (
+              <button key={s} role="tab" aria-selected={side === s} onClick={() => setSide(s)}>{SIDES[s]}{s === 'chat' && unread > 0 && <span className="count" aria-label={`${unread} unread`}>{unread > 99 ? '99+' : unread}</span>}</button>
+            ))}
           </div>
-          {side === 'changes' ? <Changes state={state} run={run} /> : <Instructions state={state} run={run} />}
+          {side === 'changes' && <Changes state={state} run={run} />}
+          {side === 'chat' && <Chat state={state} chat={chat} run={run} />}
+          {side === 'settings' && <Settings state={state} run={run} />}
+          {/* Stays mounted, so unsaved text survives a look at another tab. */}
+          <div hidden={side !== 'instructions'} className="keep"><Instructions state={state} run={run} /></div>
         </aside>
       </main>
     </div>
   );
+}
+
+type Side = 'changes' | 'chat' | 'instructions' | 'settings';
+const SIDES: Record<Side, string> = { changes: 'Changes', chat: 'Chat', instructions: 'Instructions', settings: 'Settings' };
+
+/** Counts other people's messages since the chat was last open, also across restarts. */
+function useUnread(chat: ChatMessage[], me: string, project: string, open: boolean): number {
+  const key = `hivemind-read:${project}`;
+  const [read, setRead] = useState('');
+  useEffect(() => { setRead(localStorage.getItem(key) ?? ''); }, [key]);
+  const last = chat.at(-1)?.time ?? '';
+  useEffect(() => { if (open && last) { localStorage.setItem(key, last); setRead(last); } }, [open, last, key]);
+  return open ? 0 : chat.filter((m) => m.userId !== me && m.time > read).length;
 }
 
 function Notice({ title, children }: { title: string; children: string }) {
@@ -53,7 +73,7 @@ const SYNC_WORDS: Record<AppState['sync']['status'], string> = {
 function Top({ state, run }: { state: AppState; run: Run }) {
   const { sync, live, users } = state;
   const [copied, setCopied] = useState(false);
-  const people = users.length ? users : [{ connId: 'me', name: state.me.name, userId: state.me.userId, ai: '', aiRunning: state.aiRunning, sync: sync.status }];
+  const people = users.length ? users : [{ connId: 'me', name: state.me.name, userId: state.me.userId, ai: '', aiRunning: state.aiRunning, sync: sync.status, task: '', files: [] }];
   const invite = `hivemind join ${live.address} --code ${live.joinCode} --repo <repo> --folder <new folder> --name <name>`;
   return (
     <header>
@@ -62,7 +82,7 @@ function Top({ state, run }: { state: AppState; run: Run }) {
         {people.map((u) => (
           <li key={u.connId}>
             <Cell name={u.name} id={u.userId} busy={u.aiRunning} />
-            <span><b>{u.name}{u.userId === state.me.userId ? ' (you)' : ''}</b><small>{u.aiRunning ? `${u.ai || 'AI'} is working` : u.sync !== 'idle' && u.sync !== 'syncing' ? SYNC_WORDS[u.sync] : u.ai || 'Online'}</small></span>
+            <span><b>{u.name}{u.userId === state.me.userId ? ' (you)' : ''}</b><small>{u.aiRunning ? <span title={u.task}>{u.ai || 'AI'} is working</span> : u.sync !== 'idle' && u.sync !== 'syncing' ? SYNC_WORDS[u.sync] : u.ai || 'Online'}</small></span>
           </li>
         ))}
       </ul>
@@ -151,7 +171,7 @@ function PromptBox({ state, run }: { state: AppState; run: Run }) {
           {state.ais.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
         </select>
         <button type="button" disabled={state.aiRunning || !ai?.hasSession} onClick={() => void run('newChat', {})}>New chat</button>
-        <span className="hint">Everyone in the project can read your prompts.</span>
+        <span className="hint">{state.waitingNotes ? `${state.waitingNotes} note${state.waitingNotes === 1 ? '' : 's'} from teammates' AIs will go with your next prompt.` : ai?.access === 'key' ? 'Paid by your API key.' : 'Everyone in the project can read your prompts.'}</span>
         {state.aiRunning
           ? <button type="button" className="stop" disabled={state.aiStopping} onClick={() => void run('stop', {})}>{state.aiStopping ? 'Stopping' : 'Stop my AI'}</button>
           : <button className="go" disabled={!text.trim() || !!held}>Send</button>}
@@ -268,5 +288,99 @@ function Instructions({ state, run }: { state: AppState; run: Run }) {
         {saved && !dirty && <span className="hint" role="status">Saved</span>}
       </div>
     </div>
+  );
+}
+
+function OverflowPanel({ state, run }: { state: AppState; run: Run }) {
+  const [always, setAlways] = useState(false);
+  const cap = state.currentAi !== 'codex' && state.settings.budgetUsd;
+  return (
+    <section className="panel ask">
+      <h2>Your {state.overflow!.ai} account hit its limit</h2>
+      <p>{state.overflow!.message}</p>
+      <p>Continue with your API key? This costs money{cap ? `, at most about $${cap} for this run` : ''}.</p>
+      <div className="row">
+        <button className="go" onClick={() => void run('overflow', { accept: true, always })}>Continue with my key</button>
+        <button onClick={() => void run('overflow', { accept: false })}>Not now</button>
+        <label className="tick"><input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} /> Don't ask again</label>
+      </div>
+    </section>
+  );
+}
+
+function Chat({ state, chat, run }: { state: AppState; chat: ChatMessage[]; run: Run }) {
+  const [text, setText] = useState('');
+  const box = useRef<HTMLOListElement>(null);
+  const stick = useRef(true);
+  useLayoutEffect(() => { if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight; }, [chat]);
+  const online = state.live.connected;
+  const send = async () => { if (text.trim() && (await run('chat', { text })) === null) { setText(''); stick.current = true; } };
+  return (
+    <div className="chat">
+      <ol ref={box} tabIndex={0} aria-label="Chat messages" onScroll={(e) => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 60; }}>
+        {!chat.length && <li className="empty">{online ? 'No messages yet. Say hello to your team.' : 'Chat opens when the host is online.'}</li>}
+        {chat.map((m, i) => {
+          const follows = i > 0 && chat[i - 1]!.userId === m.userId && chat[i - 1]!.user === m.user && Date.parse(m.time) - Date.parse(chat[i - 1]!.time) < 300_000;
+          return (
+            <li key={m.id} className={follows ? 'follows' : ''} style={personColor(m.userId || m.user)}>
+              {follows ? <span className="gap" /> : <Cell name={m.user} id={m.userId} />}
+              <div>{!follows && <header><b>{m.user}</b><time dateTime={m.time}>{when(m.time)}</time></header>}<p>{m.text}</p></div>
+            </li>
+          );
+        })}
+      </ol>
+      <form onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        <textarea aria-label="Message to your team" rows={2} maxLength={4000} value={text} disabled={!online} placeholder={online ? 'Message your team' : 'The host is offline'}
+          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+        <div className="row"><span className="hint">AIs can't see this chat.</span><button disabled={!online || !text.trim()}>Send message</button></div>
+      </form>
+    </div>
+  );
+}
+
+function Settings({ state, run }: { state: AppState; run: Run }) {
+  const { settings } = state;
+  const [cap, setCap] = useState(settings.budgetUsd === null ? '' : String(settings.budgetUsd));
+  return (
+    <div className="scroll settings">
+      {state.ais.map((a) => <AiAccess key={a.id} ai={a} busy={state.aiRunning} run={run} />)}
+      <section>
+        <h3>Spending on API keys</h3>
+        <label className="tick"><input type="checkbox" checked={settings.autoOverflow} onChange={(e) => void run('setSettings', { autoOverflow: e.target.checked })} /> When my account runs out, use my key without asking</label>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); void run('setSettings', { budgetUsd: cap.trim() ? Number(cap) : null }); }}>
+          <label htmlFor="cap">Claude limit per run, in dollars</label>
+          <input id="cap" inputMode="decimal" value={cap} placeholder="none" onChange={(e) => setCap(e.target.value)} />
+          <button disabled={cap.trim() === (settings.budgetUsd === null ? '' : String(settings.budgetUsd))}>Save limit</button>
+        </form>
+        <p className="hint">Codex has no limit per run. Set one in your OpenAI account.</p>
+      </section>
+      <section>
+        <h3>Notes between AIs</h3>
+        <label className="tick"><input type="checkbox" checked={settings.notes} onChange={(e) => void run('setSettings', { notes: e.target.checked })} /> Let my AI send and read notes</label>
+        <p className="hint">Notes tell a teammate's AI about things like a renamed function. They never start an AI.</p>
+      </section>
+    </div>
+  );
+}
+
+function AiAccess({ ai, busy, run }: { ai: AiInfo; busy: boolean; run: Run }) {
+  const [key, setKey] = useState('');
+  const choice = (access: Access, label: string) => (
+    <label className="tick"><input type="radio" name={`access-${ai.id}`} checked={ai.access === access} disabled={busy || (access !== 'account' && !ai.keySaved)} onChange={() => void run('setAccess', { id: ai.id, access })} /> {label}</label>
+  );
+  return (
+    <section>
+      <h3>{ai.label}</h3>
+      {choice('account', 'My account only')}
+      {choice('overflow', 'My account first, then my API key')}
+      {choice('key', 'My API key only')}
+      {ai.keySaved
+        ? <div className="row"><span>API key saved on this PC</span><button disabled={busy} onClick={() => void run('setKey', { id: ai.id, key: null })}>Remove key</button></div>
+        : <form className="row" onSubmit={(e) => { e.preventDefault(); void run('setKey', { id: ai.id, key }).then((r) => { if (r === null) setKey(''); }); }}>
+            <input type="password" autoComplete="off" spellCheck={false} aria-label={`${ai.label} API key`} placeholder="Paste an API key" value={key} onChange={(e) => setKey(e.target.value)} />
+            <button disabled={busy || !key.trim()}>Save key</button>
+          </form>}
+      {!ai.ready && ai.message && <p className="hint">{ai.message}</p>}
+    </section>
   );
 }

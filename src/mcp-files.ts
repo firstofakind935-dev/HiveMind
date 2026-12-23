@@ -5,10 +5,11 @@
  */
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { serve, type McpTool } from './mcp.js';
 import { blockedReason, foldPath } from './policy.js';
-import { errorText, isInside } from './util.js';
+import { askApp } from './team.js';
+import { isInside } from './util.js';
 
 const MAX_READ = 2 * 1024 * 1024;
 const MAX_LIST = 2000;
@@ -141,47 +142,23 @@ export class FileTools {
 }
 
 const path = { type: 'string', description: 'Path from the project folder, such as src/app.ts' };
-const TOOLS = [
-  { name: 'list_files', description: 'List project files, all levels.', readOnly: true, properties: { path: { type: 'string', description: 'Folder to list. Leave out for the whole project.' } }, required: [] },
-  { name: 'read_file', description: 'Read a text file.', readOnly: true, properties: { path, start_line: { type: 'integer' }, end_line: { type: 'integer' } }, required: ['path'] },
-  { name: 'search_files', description: 'Find plain text in files, ignoring case.', readOnly: true, properties: { text: { type: 'string' }, path: { type: 'string', description: 'Folder to search' } }, required: ['text'] },
-  { name: 'write_file', description: 'Create a file or replace all of it.', readOnly: false, properties: { path, content: { type: 'string' } }, required: ['path', 'content'] },
-  { name: 'edit_file', description: 'Replace exact text in a file.', readOnly: false, properties: { path, old_text: { type: 'string' }, new_text: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['path', 'old_text', 'new_text'] },
-  { name: 'delete_file', description: 'Delete a file.', readOnly: false, properties: { path }, required: ['path'] },
-] as const;
-
-type ToolName = (typeof TOOLS)[number]['name'];
-const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-
-export function answer(tools: FileTools, m: { id?: unknown; method?: unknown; params?: Record<string, unknown> }): unknown {
-  if (m.id === undefined || m.id === null) return null; // a notification
-  const reply = (result: unknown): unknown => ({ jsonrpc: '2.0', id: m.id, result });
-  switch (m.method) {
-    case 'initialize': {
-      const asked = String(m.params?.protocolVersion);
-      return reply({ protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: 'hivemind_files', version: '1' } });
-    }
-    case 'ping': return reply({});
-    case 'tools/list': return reply({ tools: TOOLS.map((t) => ({ name: t.name, description: t.description,
-      inputSchema: { type: 'object', properties: t.properties, required: t.required, additionalProperties: false },
-      annotations: { readOnlyHint: t.readOnly, destructiveHint: t.name === 'delete_file', openWorldHint: false } })) });
-    case 'tools/call': {
-      const name = TOOLS.find((t) => t.name === m.params?.name)?.name as ToolName | undefined;
-      if (!name) return { jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'Unknown tool' } };
-      try {
-        return reply({ content: [{ type: 'text', text: tools[name]((m.params?.arguments ?? {}) as Record<string, unknown>) }] });
-      } catch (e) { return reply({ content: [{ type: 'text', text: errorText(e) }], isError: true }); }
-    }
-    default: return { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Unknown method' } };
-  }
-}
+export const fileToolList = (t: FileTools): McpTool[] => [
+  { name: 'list_files', description: 'List project files, all levels.', readOnly: true, properties: { path: { type: 'string', description: 'Folder to list. Leave out for the whole project.' } }, required: [], run: (a) => t.list_files(a) },
+  { name: 'read_file', description: 'Read a text file.', readOnly: true, properties: { path, start_line: { type: 'integer' }, end_line: { type: 'integer' } }, required: ['path'], run: (a) => t.read_file(a) },
+  { name: 'search_files', description: 'Find plain text in files, ignoring case.', readOnly: true, properties: { text: { type: 'string' }, path: { type: 'string', description: 'Folder to search' } }, required: ['text'], run: (a) => t.search_files(a) },
+  { name: 'write_file', description: 'Create a file or replace all of it.', readOnly: false, properties: { path, content: { type: 'string' } }, required: ['path', 'content'], run: (a) => t.write_file(a) },
+  { name: 'edit_file', description: 'Replace exact text in a file.', readOnly: false, properties: { path, old_text: { type: 'string' }, new_text: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['path', 'old_text', 'new_text'], run: (a) => t.edit_file(a) },
+  { name: 'delete_file', description: 'Delete a file.', readOnly: false, properties: { path }, required: ['path'], run: (a) => t.delete_file(a) },
+];
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  const tools = new FileTools(process.argv[2] ?? '');
-  createInterface({ input: process.stdin }).on('line', (line) => {
-    let m: Parameters<typeof answer>[1];
-    try { m = JSON.parse(line) as typeof m; } catch { return; }
-    const out = m && typeof m === 'object' ? answer(tools, m) : null;
-    if (out) process.stdout.write(JSON.stringify(out) + '\n');
-  });
+  const [root = '', bridge] = process.argv.slice(2);
+  // Waiting notes ride along with the next tool result.
+  const withNotes = (tool: McpTool): McpTool => ({ ...tool, run: async (a) => {
+    const result = await tool.run(a);
+    const notes = await askApp(bridge!, 'take_notes').catch(() => '');
+    return notes ? `${result}\n\n---\n${notes}` : result;
+  } });
+  const tools = fileToolList(new FileTools(root));
+  serve('hivemind_files', bridge ? tools.map(withNotes) : tools);
 }

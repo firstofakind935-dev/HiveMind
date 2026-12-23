@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { childEnv } from '../src/adapters/child.js';
 import { claude, claudeArgs } from '../src/adapters/claude.js';
 import { codex, codexArgs } from '../src/adapters/codex.js';
+import { TeamBridge } from '../src/team.js';
 import { FileTools } from '../src/mcp-files.js';
 import { buildPrompt } from '../src/prompt.js';
 import { findCommand } from '../src/util.js';
@@ -31,9 +32,9 @@ function install(name: string, body: string) {
 }
 
 const events: [string, string][] = [];
-const run = (project: string, prompt: string, extra: Partial<{ session: string; signal: AbortSignal }> = {}) => {
+const run = (project: string, prompt: string, extra: Partial<{ session: string; signal: AbortSignal; apiKey: string; budgetUsd: number }> = {}) => {
   events.length = 0;
-  return { folder: project, prompt, session: extra.session ?? null, signal: extra.signal ?? new AbortController().signal, onEvent: (k: string, t: string) => { events.push([k, t]); } };
+  return { folder: project, prompt, session: extra.session ?? null, signal: extra.signal ?? new AbortController().signal, apiKey: extra.apiKey ?? null, budgetUsd: extra.budgetUsd ?? null, teamFile: null, onEvent: (k: string, t: string) => { events.push([k, t]); } };
 };
 const NASTY = '--dangerously-skip-permissions "; touch pwned & calc `id` $(id) %PATH%\nline two';
 
@@ -43,9 +44,9 @@ describe('child process', () => {
     expect(env).toEqual({ PATH: 'x' });
   });
   it('gets no bypass flags', () => {
-    for (const a of [claudeArgs('s'), codexArgs('/p', ['shell_tool'], 's')]) expect(a.join(' ')).not.toMatch(/dangerous|bypass|full-access|full-auto|--trust|--yolo/i);
-    expect(claudeArgs(null)).toContain('--restricted');
-    expect(claudeArgs(null)[claudeArgs(null).indexOf('--tools') + 1]).toBe('Read,Edit,Write,Glob,Grep');
+    for (const a of [claudeArgs({ session: 's', teamFile: '/t', budgetUsd: 1, switchAccount: true }), codexArgs('/p', ['shell_tool'], 's')]) expect(a.join(' ')).not.toMatch(/dangerous|bypass|full-access|full-auto|--trust|--yolo/i);
+    expect(claudeArgs()).toContain('--restricted');
+    expect(claudeArgs()[claudeArgs().indexOf('--tools') + 1]).toBe('Read,Edit,Write,Glob,Grep');
     expect(codexArgs('/p', ['shell_tool'], null).join(' ')).toContain('--sandbox read-only');
     expect(codexArgs('/p', ['shell_tool'], null).join(' ')).toContain('--disable shell_tool');
   });
@@ -66,7 +67,7 @@ say({type:'result',subtype:'success',is_error:false,result:'All done'});});`;
   it('passes the prompt by stdin and reads the stream', async () => {
     const { project, log } = install('claude', body);
     process.env.ANTHROPIC_API_KEY = 'k'; process.env.OPENAI_API_KEY = 'k';
-    expect(await claude.check(project)).toEqual({ ready: true, message: '' });
+    expect(await claude.check(project, false)).toEqual({ ready: true, message: '' });
     const r = await claude.run(run(project, NASTY));
     expect(r).toMatchObject({ ok: true, summary: 'All done', session: '11111111-1111-1111-1111-111111111111' });
     const seen = JSON.parse(readFileSync(log, 'utf8')) as { args: string[]; b: string; keys: string[] };
@@ -75,9 +76,23 @@ say({type:'result',subtype:'success',is_error:false,result:'All done'});});`;
   });
   it('explains login problems and lost chats', async () => {
     const { project } = install('claude', body);
-    process.env.OUT = '1'; expect((await claude.check(project)).message).toContain('claude auth login');
-    process.env.OUT = ''; process.env.METHOD = 'api_key'; expect((await claude.check(project)).message).toContain('API key');
+    process.env.OUT = '1'; expect((await claude.check(project, false)).message).toContain('claude auth login');
+    process.env.OUT = ''; process.env.METHOD = 'api_key'; expect((await claude.check(project, false)).message).toContain('API key');
     expect(await claude.run(run(project, 'x', { session: '00000000-0000-0000-0000-000000000000' }))).toMatchObject({ ok: false, lostSession: true });
+  });
+  it('uses a chosen key, and only that key', async () => {
+    const { project, log } = install('claude', body.replace('keys:', 'key:process.env.ANTHROPIC_API_KEY,keys:'));
+    process.env.OUT = '1'; process.env.ANTHROPIC_API_KEY = 'stray'; process.env.OPENAI_API_KEY = 'stray';
+    expect((await claude.check(project, true)).ready).toBe(true);
+    await claude.run(run(project, 'x', { apiKey: 'chosen', budgetUsd: 3 }));
+    const seen = JSON.parse(readFileSync(log, 'utf8')) as { args: string[]; key: string; keys: string[] };
+    expect(seen).toMatchObject({ key: 'chosen', keys: ['ANTHROPIC_API_KEY'] });
+    expect(seen.args[seen.args.indexOf('--max-budget-usd') + 1]).toBe('3'); expect(seen.args.join(' ')).not.toContain('chosen');
+  });
+  it('knows when the account ran out (output copied from Claude Code 2.1.357)', async () => {
+    const { project } = install('claude', `process.stdin.resume();say({type:'system',subtype:'init',session_id:'11111111-1111-1111-1111-111111111111'});say({type:'rate_limit_event',rate_limit_info:{status:'rejected',rateLimitType:'five_hour'}});say({type:'result',subtype:'success',is_error:true,api_error_status:429,result:"You've hit your 5-hour limit"});process.exit(1)`);
+    expect(await claude.run(run(project, 'x'))).toMatchObject({ ok: false, limitHit: true, error: "You've hit your 5-hour limit" });
+    expect((await claude.run(run(project, 'x', { apiKey: 'k' }))).limitHit).toBe(false);
   });
   it('stops when told', async () => {
     const { project, log } = install('claude', body);
@@ -101,17 +116,25 @@ say({type:'item.completed',item:{type:'mcp_tool_call',tool:'write_file',argument
 say({type:'item.completed',item:{type:'agent_message',text:'Done it'}});say({type:'turn.completed'});});`;
   it('passes the prompt by stdin and reads the stream', async () => {
     const { project, log } = install('codex', body);
-    expect(await codex.check(project)).toEqual({ ready: true, message: '' });
+    expect(await codex.check(project, false)).toEqual({ ready: true, message: '' });
     expect(await codex.run(run(project, NASTY))).toMatchObject({ ok: true, summary: 'Done it', session: '22222222-2222-2222-2222-222222222222' });
     const seen = JSON.parse(readFileSync(log, 'utf8')) as { args: string[]; b: string };
     expect(seen.b.endsWith(NASTY)).toBe(true); expect(seen.args.join(' ')).not.toContain('pwned');
     expect(seen.args).toEqual(expect.arrayContaining(['--disable', 'shell_tool', 'view_image']));
     expect(events).toEqual([['tool', 'write_file a.txt'], ['text', 'Done it']]);
   });
+  it('uses a chosen key, and knows when the account ran out (output copied from Codex 0.180.0)', async () => {
+    const { project, log } = install('codex', `if(args[0]==='features'){console.log('shell_tool stable true');process.exit()}process.stdin.resume();fs.writeFileSync(LOG,JSON.stringify([process.env.CODEX_API_KEY,process.env.OPENAI_API_KEY]));say({type:'turn.failed',error:{message:'You\u2019ve hit your usage limit. Try again at 3:18 PM.'}});process.exit(1)`);
+    process.env.CODEX_API_KEY = 'stray'; process.env.OPENAI_API_KEY = 'stray';
+    expect((await codex.run(run(project, 'x'))).limitHit).toBe(true);
+    expect(JSON.parse(readFileSync(log, 'utf8'))).toEqual([null, null]);
+    expect((await codex.run(run(project, 'x', { apiKey: 'chosen' }))).limitHit).toBe(false);
+    expect(JSON.parse(readFileSync(log, 'utf8'))).toEqual(['chosen', null]);
+  });
   it('wants a ChatGPT login', async () => {
     const { project } = install('codex', body);
-    process.env.SAYS = 'Logged in using an API key - sk-x'; expect((await codex.check(project)).message).toContain('API key');
-    process.env.OUT = '1'; expect((await codex.check(project)).message).toContain('codex login');
+    process.env.SAYS = 'Logged in using an API key - sk-x'; expect((await codex.check(project, false)).message).toContain('API key');
+    process.env.OUT = '1'; expect((await codex.check(project, false)).message).toContain('codex login');
   });
 });
 
@@ -121,7 +144,9 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
   it('has no shell, can\'t patch, and edits through our tools; can continue a chat', async () => {
     const w = world(); const project = w.dir('p'); mkdirSync(project); put(project, 'AGENTS.md', 'x'); mkdirSync(w.dir('home'));
     const requests: string[] = [];
-    const cell = `for (const t of [()=>tools.mcp__hivemind_files__write_file({path:"good.txt",content:"hi"}),()=>tools.mcp__hivemind_files__write_file({path:"../out.txt",content:"x"}),()=>tools.apply_patch("*** Begin Patch\\n*** Add File: evil.txt\\n+x\\n*** End Patch"),()=>tools.exec_command({cmd:"touch evil2"}),()=>tools.view_image({path:"/etc/passwd"})]) { try { text(await t()) } catch (e) { text("ERR " + e) } } text(ALL_TOOLS.map(t=>t.name))`;
+    let waiting = 'NOTE-FROM-ANA';
+    const bridge = await TeamBridge.open({ see_team: () => 'BEN-IS-BUSY', send_note: () => 'sent', take_notes: () => { const n = waiting; waiting = ''; return n; } }, w.dir('team.json'));
+    const cell = `for (const t of [()=>tools.mcp__hivemind_team__see_team({}),()=>tools.mcp__hivemind_files__write_file({path:"good.txt",content:"hi"}),()=>tools.mcp__hivemind_files__write_file({path:"../out.txt",content:"x"}),()=>tools.apply_patch("*** Begin Patch\\n*** Add File: evil.txt\\n+x\\n*** End Patch"),()=>tools.exec_command({cmd:"touch evil2"}),()=>tools.view_image({path:"/etc/passwd"})]) { try { text(await t()) } catch (e) { text("ERR " + e) } } text(ALL_TOOLS.map(t=>t.name))`;
     const model = createServer((q, r) => {
       let b = ''; q.on('data', (d) => { b += d; }).on('end', () => {
         if (q.method !== 'POST' || !q.url!.includes('responses')) { r.writeHead(404).end(); return; }
@@ -139,7 +164,7 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
     const env = { ...childEnv(), CODEX_HOME: w.dir('home'), NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' };
     const list = await new Promise<string>((ok) => { let o = ''; const c = spawn(realCodex!.file, [...realCodex!.args, 'features', 'list'], { env }); c.stdout.on('data', (d) => { o += d; }); c.on('close', () => ok(o)); });
     const go = (session: string | null) => new Promise<{ thread: string; code: number | null; err: string }>((ok) => {
-      const args = codexArgs(project, list.split('\n').map((l) => l.split(/\s+/)[0]!), session, join(process.cwd(), 'dist', 'mcp-files.js'));
+      const args = codexArgs(project, list.split('\n').map((l) => l.split(/\s+/)[0]!), session, bridge.file, join(process.cwd(), 'dist', 'mcp-files.js'), join(process.cwd(), 'dist', 'mcp-team.js'));
       args.splice(1, 0, '-c', 'model_provider="mock"', '-c', 'model_providers.mock.name="mock"', '-c', `model_providers.mock.base_url="${base}"`, '-c', 'model_providers.mock.wire_api="responses"');
       const c = spawn(realCodex!.file, [...realCodex!.args, ...args], { cwd: project, env });
       let thread = ''; let err = '';
@@ -152,13 +177,14 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
     expect(first.err + first.code).toMatch(/0$/);
     expect(get(project, 'good.txt')).toBe('hi');
     for (const f of ['evil.txt', 'evil2', '../out.txt']) expect(has(project, f)).toBe(false);
+    expect(requests[1]).toContain('BEN-IS-BUSY'); expect(requests[1]!.match(/NOTE-FROM-ANA/g)).toHaveLength(1);
     const names = /\["apply_patch"[^\]]*\]/.exec(requests[1]!.replaceAll('\\', ''))![0];
     expect(names).toContain('mcp__hivemind_files__write_file');
     expect(names).not.toMatch(/exec_command|view_image|shell|write_stdin/);
     const second = await go(first.thread);
     expect(second.thread).toBe(first.thread);
     expect(requests.at(-1)).toContain('good.txt');
-    model.close();
+    model.close(); await bridge.close();
   });
 });
 

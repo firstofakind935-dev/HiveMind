@@ -5,11 +5,11 @@ import { findCommand } from '../util.js';
 
 const API_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY'];
 
-/** The AI must use its own login, never a key from the environment. */
-export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+/** Keys lying around in the environment never reach the AI. Only one the user chose for it does. */
+export function childEnv(env: NodeJS.ProcessEnv = process.env, chosen: Record<string, string> = {}): NodeJS.ProcessEnv {
   const copy = { ...env };
   for (const k of Object.keys(copy)) if (API_KEYS.includes(k.toUpperCase())) delete copy[k];
-  return copy;
+  return { ...copy, ...chosen };
 }
 
 export interface Spoken { code: number; out: string; err: string }
@@ -30,13 +30,13 @@ export function ask(name: string, args: string[], folder: string, timeoutMs = 20
 }
 
 /** Runs an AI, feeding the prompt through stdin and handing back each JSON line. */
-export function stream(name: string, args: string[], folder: string, stdin: string, signal: AbortSignal, onLine: (o: Record<string, unknown>) => void): Promise<{ code: number; err: string }> {
+export function stream(name: string, args: string[], folder: string, stdin: string, signal: AbortSignal, onLine: (o: Record<string, unknown>) => void, chosen: Record<string, string> = {}): Promise<{ code: number; err: string }> {
   const command = findCommand(name, folder);
   if (!command) return Promise.reject(new Error(`${name} is not installed.`));
   return new Promise((resolve, reject) => {
     if (signal.aborted) { resolve({ code: 130, err: '' }); return; }
     const child = spawn(command.file, [...command.args, ...args], {
-      cwd: folder, env: childEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+      cwd: folder, env: childEnv(process.env, chosen), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
     });
     const stop = (): void => killTree(child);
     signal.addEventListener('abort', stop, { once: true });

@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import type { AiAdapter } from './adapters/types.js';
-import type { AiInfo, AppState, ChangeRecord, ConflictFile, ConsoleEvent, ConsoleKind, UiCalls } from './shared/types.js';
+import type { AiAdapter, AiResult } from './adapters/types.js';
+import type { Access, AiId, AiInfo, AiNote, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, ConsoleKind, UiCalls } from './shared/types.js';
+import { MAX_CHAT } from './hub.js';
+import { hideKeys, KeyStore } from './keys.js';
 import { LiveClient } from './live.js';
 import { buildPrompt } from './prompt.js';
 import type { SyncEngine } from './sync.js';
+import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
 import { errorText, newId, oneLine, plainText } from './util.js';
 
 export interface AppOptions {
@@ -16,19 +19,28 @@ export interface AppOptions {
   quietMs?: number;
   pollMs?: number;
   pullMs?: number;
+  keys?: KeyStore;
 }
 
 const MAX_CONSOLE = 1000;
 const MAX_PROMPT = 200_000;
+const MAX_INBOX = 20;
+const WRITES = /^(?:Write|Edit|write|delete|write_file|edit_file|delete_file) (.+)$/;
 
 /**
  * One person's app. `prompt` is the only thing that starts an AI, and only the local page calls it.
  * Nothing that arrives from the live server or the repo leads there.
  *
- * Events: state, console(event), consoleReset
+ * Events: state, console(event), consoleReset, chat(message), chatReset
  */
 export class HiveApp extends EventEmitter {
   readonly console: ConsoleEvent[] = [];
+  readonly chat: ChatMessage[] = [];
+  private readonly keys: KeyStore;
+  private task = '';
+  private touched: string[] = [];
+  private notesSent = 0;
+  private offer: { ai: AiId; text: string; fix: boolean; message: string } | null = null;
   private readonly engine: SyncEngine;
   private readonly live: LiveClient | null;
   private ais: AiInfo[];
@@ -50,13 +62,18 @@ export class HiveApp extends EventEmitter {
   constructor(private readonly options: AppOptions) {
     super();
     this.engine = options.engine;
-    this.ais = options.adapters.map((a) => ({ id: a.id, label: a.label, ready: false, message: 'Checking…', hasSession: !!this.store.data.sessions[a.id] }));
+    this.keys = options.keys ?? new KeyStore(this.engine.folder);
+    this.ais = options.adapters.map((a) => this.describe(a, { ready: false, message: 'Checking…' }));
     const l = options.live;
     this.live = l ? new LiveClient(l.url, l.code, this.me) : null;
   }
 
   private get store() { return this.engine.store; }
   private get me() { return { name: this.store.data.name, userId: this.store.data.userId }; }
+  private describe(a: AiAdapter, check: { ready: boolean; message: string }): AiInfo {
+    const { sessions, access } = this.store.data;
+    return { id: a.id, label: a.label, ...check, hasSession: !!sessions[a.id], access: access[a.id] ?? 'account', keySaved: this.keys.get(a.id) !== null };
+  }
   private get adapter(): AiAdapter {
     return this.options.adapters.find((a) => a.id === this.store.data.ai) ?? this.options.adapters[0]!;
   }
@@ -81,6 +98,10 @@ export class HiveApp extends EventEmitter {
         this.tellStatus();
       });
       this.live.on('pull', () => this.requestSync());
+      this.live.on('chatHistory', (messages: ChatMessage[]) => { this.chat.splice(0, this.chat.length, ...messages); this.emit('chatReset'); });
+      this.live.on('chat', (m: ChatMessage) => { this.chat.push(m); if (this.chat.length > MAX_CONSOLE) this.chat.shift(); this.emit('chat', m); });
+      // A note only waits here. My AI sees it if it is already working, or when I next prompt it.
+      this.live.on('note', (n: AiNote) => { if (this.store.data.notes) { this.store.update({ inbox: [...this.store.data.inbox, n].slice(-MAX_INBOX) }); this.changed(); } });
       this.live.start();
     }
     void this.checkAis();
@@ -144,7 +165,7 @@ export class HiveApp extends EventEmitter {
   // ---- console --------------------------------------------------------------
 
   private say(runId: string, kind: ConsoleKind, text: string): void {
-    const clean = plainText(text, 200_000).split(this.engine.folder + sep).join('').split(this.engine.folder).join('.');
+    const clean = hideKeys(plainText(text, 200_000)).split(this.engine.folder + sep).join('').split(this.engine.folder).join('.');
     for (let i = 0; i < clean.length || i === 0; i += 30_000) {
       const event: ConsoleEvent = { id: newId(8), runId, time: new Date().toISOString(), user: this.me.name, userId: this.me.userId, ai: this.adapter.label, kind, text: clean.slice(i, i + 30_000) };
       this.remember(event);
@@ -158,7 +179,7 @@ export class HiveApp extends EventEmitter {
     this.emit('console', event);
   }
 
-  private tellStatus(): void { this.live?.status(this.adapter.label, !!this.running, this.engine.info.status); }
+  private tellStatus(): void { this.live?.status({ ai: this.adapter.label, aiRunning: !!this.running, sync: this.engine.info.status, task: this.task, files: this.touched }); }
 
   // ---- my AI ----------------------------------------------------------------
 
@@ -173,30 +194,82 @@ export class HiveApp extends EventEmitter {
   }
 
   private async checkAi(a: AiAdapter): Promise<AiInfo> {
-    const result = await a.check(this.engine.folder).catch((e: unknown) => ({ ready: false, message: errorText(e) }));
-    const info: AiInfo = { id: a.id, label: a.label, ...result, hasSession: !!this.store.data.sessions[a.id] };
+    const access = this.store.data.access[a.id] ?? 'account';
+    const key = this.keys.get(a.id);
+    const result = access === 'key' && !key ? { ready: false, message: 'Add your API key in Settings.' }
+      : await a.check(this.engine.folder, access === 'key' || this.payWithKey).catch((e: unknown) => ({ ready: false, message: errorText(e) }));
+    const info = this.describe(a, result);
     this.ais = this.ais.map((x) => (x.id === a.id ? info : x));
     this.changed();
     return info;
   }
 
-  private startPrompt(text: string, fix: boolean): void {
+  /** True while a run was approved to go on with the key after the account ran out. */
+  private payWithKey = false;
+
+  private startPrompt(text: string, fix: boolean, onKey = false): void {
     if (this.running) throw new Error('Your AI is still working. Stop it or wait.');
     if (!text.trim()) throw new Error('Type a prompt first.');
     if (text.length > MAX_PROMPT) throw new Error('That prompt is too long.');
     if (this.engine.approval) throw new Error('Look at the changed instruction files first.');
     if (this.conflict && !fix) throw new Error('Settle the conflict first, or ask your AI to fix it.');
     if (!this.conflict && fix) throw new Error('There is no conflict now.');
+    this.offer = null;
+    this.payWithKey = onKey;
+    this.task = hideKeys(oneLine(text, 300));
+    this.touched = [];
+    this.notesSent = 0;
     const control = new AbortController();
     this.running = control;
     this.tellStatus();
     this.changed();
-    this.runDone = this.runAi(text, fix, control.signal);
+    this.runDone = this.runAi(text, fix, control.signal, onKey);
   }
 
-  private async runAi(text: string, fix: boolean, signal: AbortSignal): Promise<void> {
+  // ---- team notes -----------------------------------------------------------
+
+  private get teammates() { return (this.live?.users ?? []).filter((u) => u.connId !== this.live!.connId); }
+
+  private takeNotes(): AiNote[] {
+    const { inbox, notes } = this.store.data;
+    if (!inbox.length) return [];
+    this.store.update({ inbox: [] });
+    this.changed();
+    return notes ? inbox : [];
+  }
+
+  /** The only things my running AI can ask of the app. */
+  private openBridge(runId: string): Promise<TeamBridge> {
+    return TeamBridge.open({
+      see_team: () => showTeam(this.teammates),
+      take_notes: () => {
+        const notes = this.takeNotes();
+        if (notes.length) this.say(runId, 'status', `Read ${notes.length === 1 ? 'a note' : `${notes.length} notes`} from ${[...new Set(notes.map((n) => `${n.user}'s AI`))].join(', ')}.`);
+        return showNotes(notes);
+      },
+      send_note: ({ text, to }) => {
+        const note = typeof text === 'string' ? hideKeys(oneLine(text, MAX_NOTE)) : '';
+        if (!note) throw new Error('The note is empty.');
+        if (this.notesSent >= NOTES_PER_RUN) throw new Error(`Only ${NOTES_PER_RUN} notes per run.`);
+        if (!this.live?.connected) throw new Error('The live server is offline, so no note was sent.');
+        const wanted = typeof to === 'string' && to.trim() ? to.trim().toLowerCase() : null;
+        const targets = this.teammates.filter((u) => !wanted || u.name.toLowerCase() === wanted);
+        if (!targets.length) throw new Error(wanted ? 'Nobody online has that name.' : 'No teammates are online.');
+        this.notesSent++;
+        if (wanted) for (const t of targets) this.live.note(note, t.connId); else this.live.note(note, null);
+        this.say(runId, 'note', `To ${targets.map((t) => t.name).join(', ')}: ${note}`);
+        return `Sent to ${targets.map((t) => t.name).join(', ')}. AIs that are working see it soon; idle ones see it at their next prompt.`;
+      },
+    }, join(this.store.dir, 'team.json'));
+  }
+
+  // ---- one run --------------------------------------------------------------
+
+  private async runAi(text: string, fix: boolean, signal: AbortSignal, onKey: boolean): Promise<void> {
     const runId = newId(8);
     const adapter = this.adapter;
+    let bridge: TeamBridge | null = null;
+    let goOn = false;
     this.say(runId, 'prompt', text);
     try {
       const check = await this.checkAi(adapter);
@@ -213,13 +286,28 @@ export class HiveApp extends EventEmitter {
       const { lastAiRun, sessions, userId } = this.store.data;
       const since = (await this.engine.recordsSince(lastAiRun)).filter((r) => !(r.userId === userId && r.kind === 'ai'));
       const head = await this.engine.git.sha('HEAD');
-      const prompt = buildPrompt(text, lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null);
-      const run = (session: string | null) => adapter.run({ folder: this.engine.folder, prompt, session, signal, onEvent: (kind, t) => this.say(runId, kind, t) });
-      let result = await run(sessions[adapter.id] ?? null).catch((e: unknown) => ({ ok: false, summary: '', session: null, error: errorText(e), lostSession: false }));
+      const access = this.store.data.access[adapter.id] ?? 'account';
+      const apiKey = access === 'key' || onKey ? this.keys.get(adapter.id) : null;
+      if ((access === 'key' || onKey) && !apiKey) { this.say(runId, 'error', 'Add your API key in Settings.'); return; }
+      if (apiKey) this.say(runId, 'status', 'This run is paid by an API key.');
+      const team = this.store.data.notes && this.live?.connected ? { users: this.teammates, notes: this.takeNotes() } : null;
+      if (team) bridge = await this.openBridge(runId);
+      const prompt = buildPrompt(onKey ? `Your last run was cut short by a usage limit. Check what is already done, then finish this:\n${text}` : text,
+        lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team);
+      const run = (session: string | null): Promise<AiResult> => adapter.run({
+        folder: this.engine.folder, prompt, session, signal, apiKey, budgetUsd: this.store.data.budgetUsd, teamFile: bridge?.file ?? null,
+        onEvent: (kind, t) => {
+          this.say(runId, kind, t);
+          const file = kind === 'tool' ? WRITES.exec(t)?.[1] : undefined;
+          if (file && !this.touched.includes(file) && this.touched.length < 50) { this.touched.push(file); this.tellStatus(); }
+        },
+      }).catch((e: unknown) => ({ ok: false, summary: '', session, error: errorText(e) }));
+      let result = await run(sessions[adapter.id] ?? null);
       if (result.lostSession && !signal.aborted) {
         this.say(runId, 'status', 'The earlier chat is gone, so this starts a new one.');
-        result = await run(null).catch((e: unknown) => ({ ok: false, summary: '', session: null, error: errorText(e), lostSession: false }));
+        result = await run(null);
       }
+      if (apiKey && result.costUsd) this.say(runId, 'status', `Cost on the API key: about $${result.costUsd.toFixed(2)}.`);
       this.store.update({
         lastAiRun: result.ok ? head : lastAiRun,
         sessions: { ...this.store.data.sessions, [adapter.id]: result.session ?? undefined },
@@ -227,21 +315,37 @@ export class HiveApp extends EventEmitter {
       const status = signal.aborted ? 'stopped' : result.ok ? 'done' : 'failed';
       if (status === 'stopped') this.say(runId, 'status', 'Stopped. Files it already changed are kept.');
       else if (status === 'failed') this.say(runId, 'error', result.error ?? 'It failed.');
-      const summary = plainText(result.summary, 2000).trim() || (status === 'done' ? 'Finished without a summary' : oneLine(result.error ?? 'Stopped early', 500));
+      if (result.limitHit && status === 'failed' && access === 'overflow' && this.keys.get(adapter.id)) {
+        this.offer = { ai: adapter.id, text, fix, message: oneLine(result.error ?? '', 200) };
+        goOn = this.store.data.autoOverflow;
+      }
+      const summary = hideKeys(plainText(result.summary, 2000)).trim() || (status === 'done' ? 'Finished without a summary' : oneLine(hideKeys(result.error ?? 'Stopped early'), 500));
       if (fix) {
-        this.fixedBy = { ai: adapter.label, prompt: text, summary: oneLine(summary, 800) };
+        this.fixedBy = { ai: adapter.label, prompt: hideKeys(text), summary: oneLine(summary, 800) };
         this.say(runId, 'status', 'Look at each file, then finish the conflict.');
       } else {
-        await this.engine.commitRun({ ...this.me, user: this.me.name, kind: 'ai', ai: adapter.label, prompt: text, summary, status });
+        await this.engine.commitRun({ ...this.me, user: this.me.name, kind: 'ai', ai: adapter.label, prompt: hideKeys(text), summary, status });
       }
     } catch (e) {
       this.say(runId, 'error', errorText(e));
     } finally {
+      await (bridge as TeamBridge | null)?.close();
       this.running = null;
+      this.payWithKey = false;
+      this.task = '';
+      this.touched = [];
       this.ais = this.ais.map((a) => ({ ...a, hasSession: !!this.store.data.sessions[a.id] }));
       this.tellStatus();
       if (!this.closed || !fix) await this.syncAndRefresh().catch(() => undefined);
+      if (goOn && !this.closed && !this.running) this.continueOnKey();
     }
+  }
+
+  private continueOnKey(): void {
+    const offer = this.offer;
+    if (!offer) throw new Error('There is nothing to continue.');
+    if (offer.ai !== this.adapter.id) throw new Error('You switched to another AI. Send your prompt again.');
+    try { this.startPrompt(offer.text, offer.fix, true); } catch (e) { this.offer = offer; throw e; }
   }
 
   // ---- calls from the local page --------------------------------------------
@@ -254,7 +358,53 @@ export class HiveApp extends EventEmitter {
     setAi: async ({ id }) => {
       this.idle();
       if (!this.options.adapters.some((a) => a.id === id)) throw new Error('Unknown AI.');
+      this.offer = null;
       this.store.update({ ai: id }); this.tellStatus(); this.changed();
+      return null;
+    },
+    setAccess: async ({ id, access }) => {
+      this.idle();
+      const a = this.options.adapters.find((x) => x.id === id);
+      if (!a || !(['account', 'key', 'overflow'] as Access[]).includes(access)) throw new Error('Unknown choice.');
+      if (access !== 'account' && !this.keys.get(id)) throw new Error('Save your API key first.');
+      this.offer = null;
+      this.store.update({ access: { ...this.store.data.access, [id]: access } });
+      await this.checkAi(a);
+      return null;
+    },
+    setKey: async ({ id, key }) => {
+      this.idle();
+      const a = this.options.adapters.find((x) => x.id === id);
+      if (!a || (key !== null && typeof key !== 'string')) throw new Error('Unknown AI.');
+      this.keys.set(id, key);
+      if (key === null) { this.offer = null; this.store.update({ access: { ...this.store.data.access, [id]: 'account' } }); }
+      await this.checkAi(a);
+      return null;
+    },
+    setSettings: async ({ autoOverflow, budgetUsd, notes }) => {
+      if (budgetUsd !== undefined && budgetUsd !== null && !(typeof budgetUsd === 'number' && budgetUsd >= 0.01 && budgetUsd <= 10_000)) throw new Error('Pick a limit between $0.01 and $10,000.');
+      this.store.update({
+        ...(autoOverflow === undefined ? {} : { autoOverflow: autoOverflow === true }),
+        ...(budgetUsd === undefined ? {} : { budgetUsd }),
+        ...(notes === undefined ? {} : { notes: notes === true, ...(notes ? {} : { inbox: [] }) }),
+      });
+      this.changed();
+      return null;
+    },
+    overflow: async ({ accept, always }) => {
+      if (accept === true) {
+        this.continueOnKey();
+        if (always === true) this.store.update({ autoOverflow: true });
+      } else this.offer = null;
+      this.changed();
+      return null;
+    },
+    chat: async ({ text }) => {
+      const clean = typeof text === 'string' ? hideKeys(text.trim()) : '';
+      if (!clean) throw new Error('Type a message first.');
+      if (clean.length > MAX_CHAT) throw new Error('That message is too long.');
+      if (!this.live?.connected) throw new Error('Chat needs the host online.');
+      this.live.chat(clean);
       return null;
     },
     newChat: async () => {
@@ -320,6 +470,9 @@ export class HiveApp extends EventEmitter {
       sync: this.engine.info, approval: this.engine.approval, conflict: this.conflict,
       live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l?.joinCode ?? null },
       users: this.live?.users ?? [],
+      overflow: this.offer && { ai: this.adapter.label, message: this.offer.message },
+      settings: { autoOverflow: this.store.data.autoOverflow, budgetUsd: this.store.data.budgetUsd, notes: this.store.data.notes },
+      waitingNotes: this.store.data.inbox.length,
       changes: this.changes.slice(0, 300).map(short), whatsNew: this.whatsNew.slice(0, 100).map(short),
     };
   }

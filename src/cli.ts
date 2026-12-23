@@ -51,7 +51,7 @@ async function main(): Promise<void> {
     const code = (!v['new-code'] && engine.store.data.hostCode) || newJoinCode();
     engine.store.update({ hostCode: code, joined: null });
     const bind = v.bind ?? '127.0.0.1';
-    hub = new Hub(code);
+    hub = new Hub(code, join(engine.store.dir, 'chat.jsonl'));
     const port = await hub.listen(portNumber(v.port, DEFAULT_PORT), bind).catch((e: NodeJS.ErrnoException) => {
       throw new Error(e.code === 'EADDRINUSE' ? 'That port is in use. Pick another with --port.' : e.code === 'EADDRNOTAVAIL' ? `This PC doesn't have the address ${bind}.` : errorText(e));
     });

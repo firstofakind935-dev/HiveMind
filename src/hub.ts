@@ -2,7 +2,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ConsoleEvent, ConsoleKind, OnlineUser, SyncStatus } from './shared/types.js';
+import type { AiNote, ChatMessage, ConsoleEvent, ConsoleKind, OnlineUser, SyncStatus } from './shared/types.js';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { newId, oneLine, plainText } from './util.js';
 
 /**
@@ -17,8 +18,11 @@ const FAIL_WINDOW_MS = 60_000;
 const MESSAGES_PER_SECOND = 60;
 const BURST = 300;
 const MAX_USERS = 50;
+const CHAT_KEPT = 500;
+export const MAX_CHAT = 4000;
+const NOTES_PER_MINUTE = 20;
 
-const KINDS: ConsoleKind[] = ['prompt', 'text', 'tool', 'status', 'error'];
+const KINDS: ConsoleKind[] = ['prompt', 'text', 'tool', 'status', 'error', 'note'];
 const STATUSES: SyncStatus[] = ['idle', 'syncing', 'offline', 'approval', 'conflict', 'blocked', 'error'];
 
 export const newJoinCode = (): string => randomBytes(20).toString('base64url');
@@ -37,7 +41,17 @@ export function cleanEvent(o: Record<string, unknown>): Omit<ConsoleEvent, 'user
   return { id: o.id, runId: o.runId, time, kind, text: plainText(o.text), ai: oneLine(typeof o.ai === 'string' ? o.ai : '', 40) };
 }
 
-interface Member extends OnlineUser { socket: WebSocket; tokens: number; refilled: number }
+/** Returns a clean message, or null when a field is wrong. */
+export function cleanChat(v: unknown): ChatMessage | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !/^[a-f0-9]{8,40}$/.test(o.id) || typeof o.text !== 'string' || typeof o.time !== 'string' || Number.isNaN(Date.parse(o.time))) return null;
+  return { id: o.id, time: new Date(o.time).toISOString(), text: plainText(o.text, MAX_CHAT), user: oneLine(String(o.user ?? ''), 60) || 'unknown', userId: String(o.userId ?? '').slice(0, 64) };
+}
+
+interface Member extends OnlineUser {
+  noteTimes: number[];
+  socket: WebSocket; tokens: number; refilled: number }
 
 export class Hub {
   private readonly http: Server;
@@ -47,12 +61,24 @@ export class Hub {
   private readonly history: ConsoleEvent[] = [];
   private heartbeat: NodeJS.Timeout | null = null;
 
-  constructor(private readonly code: string) {
+  private chat: ChatMessage[] = [];
+
+  /** chatFile keeps the chat on the host's PC between runs. */
+  constructor(private readonly code: string, private readonly chatFile: string | null = null) {
+    this.loadChat();
     this.http = createServer((_req, res) => { res.writeHead(404).end(); });
     this.wss = new WebSocketServer({ server: this.http, path: '/live', maxPayload: 256 * 1024, perMessageDeflate: false,
       // Web pages always send Origin; the HiveMind app never does.
       verifyClient: ({ req }: { req: { headers: { origin?: string } } }) => !req.headers.origin });
     this.wss.on('connection', (socket, req) => this.greet(socket, req.socket.remoteAddress ?? '?'));
+  }
+
+  private loadChat(): void {
+    if (!this.chatFile) return;
+    let lines: string[];
+    try { lines = readFileSync(this.chatFile, 'utf8').split('\n').filter(Boolean); } catch { return; }
+    this.chat = lines.slice(-CHAT_KEPT).map((l) => cleanChat(parse(l))).filter((c): c is ChatMessage => !!c);
+    if (lines.length > CHAT_KEPT * 2) writeFileSync(this.chatFile, this.chat.map((c) => JSON.stringify(c) + '\n').join(''), { mode: 0o600 });
   }
 
   listen(port: number, bind: string): Promise<number> {
@@ -119,9 +145,9 @@ export class Hub {
     const names = new Set([...this.members.values()].map((m) => m.name.toLowerCase()));
     let name = wanted;
     for (let i = 2; names.has(name.toLowerCase()); i++) name = `${wanted} (${i})`;
-    const member: Member = { connId: newId(6), name, userId, ai: '', aiRunning: false, sync: 'idle', socket, tokens: BURST, refilled: Date.now() };
+    const member: Member = { connId: newId(6), name, userId, ai: '', aiRunning: false, sync: 'idle', task: '', files: [], noteTimes: [], socket, tokens: BURST, refilled: Date.now() };
     this.members.set(member.connId, member);
-    send({ type: 'welcome', proof: serverProof, connId: member.connId, name, history: this.history });
+    send({ type: 'welcome', proof: serverProof, connId: member.connId, name, history: this.history, chat: this.chat });
     this.presence();
     socket.on('message', (data) => {
       const now = Date.now();
@@ -152,8 +178,32 @@ export class Hub {
         from.ai = oneLine(typeof m.ai === 'string' ? m.ai : '', 40);
         from.aiRunning = m.aiRunning === true;
         from.sync = STATUSES.find((s) => s === m.sync) ?? 'idle';
+        from.task = from.aiRunning ? oneLine(typeof m.task === 'string' ? m.task : '', 300) : '';
+        from.files = from.aiRunning && Array.isArray(m.files) ? m.files.filter((f): f is string => typeof f === 'string').slice(0, 50).map((f) => oneLine(f, 200)) : [];
         this.presence();
         return;
+      case 'chat': {
+        const text = plainText(typeof m.text === 'string' ? m.text : '', MAX_CHAT).trim();
+        if (!text) return;
+        const message: ChatMessage = { id: newId(8), time: new Date().toISOString(), user: from.name, userId: from.userId, text };
+        this.chat.push(message);
+        if (this.chat.length > CHAT_KEPT) this.chat.shift();
+        if (this.chatFile) try { appendFileSync(this.chatFile, JSON.stringify(message) + '\n', { mode: 0o600 }); } catch { /* disk full: the chat still works live */ }
+        this.broadcast({ type: 'chat', message });
+        return;
+      }
+      case 'note': {
+        // Waits in the other app until its AI looks, or its owner prompts. It starts nothing.
+        const text = oneLine(typeof m.text === 'string' ? m.text : '', 1000);
+        const now = Date.now();
+        from.noteTimes = from.noteTimes.filter((t) => t > now - 60_000);
+        if (!text || from.noteTimes.length >= NOTES_PER_MINUTE) return;
+        from.noteTimes.push(now);
+        const note: AiNote = { id: newId(8), time: new Date(now).toISOString(), user: from.name, ai: from.ai, text };
+        const to = typeof m.to === 'string' ? m.to : null;
+        this.broadcast({ type: 'note', note }, from.connId, to);
+        return;
+      }
       case 'pushed':
         this.broadcast({ type: 'pull' }, from.connId);
         return;
@@ -162,13 +212,13 @@ export class Hub {
   }
 
   private presence(): void {
-    this.broadcast({ type: 'presence', users: [...this.members.values()].map(({ connId, name, userId, ai, aiRunning, sync }) => ({ connId, name, userId, ai, aiRunning, sync })) });
+    this.broadcast({ type: 'presence', users: [...this.members.values()].map(({ connId, name, userId, ai, aiRunning, sync, task, files }) => ({ connId, name, userId, ai, aiRunning, sync, task, files })) });
   }
 
-  private broadcast(o: unknown, except?: string): void {
+  private broadcast(o: unknown, except?: string, only: string | null = null): void {
     const text = JSON.stringify(o);
     for (const m of this.members.values()) {
-      if (m.connId === except || m.socket.readyState !== m.socket.OPEN) continue;
+      if (m.connId === except || (only !== null && m.connId !== only) || m.socket.readyState !== m.socket.OPEN) continue;
       if (m.socket.bufferedAmount > 8 * 1024 * 1024) { m.socket.terminate(); continue; }
       m.socket.send(text);
     }

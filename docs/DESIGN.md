@@ -1,7 +1,7 @@
 # HiveMind design
 
 Two or more people work on one project. Each has a full copy of the folder and their own AI,
-used through its official CLI and their own subscription login. A private Git repo carries the work.
+used through its official CLI and their own login, or an API key if they choose. A private Git repo carries the work.
 
 ## Parts
 
@@ -15,6 +15,8 @@ used through its official CLI and their own subscription login. A private Git re
 | `src/app.ts` | Joins it all together; the only place that starts an AI |
 | `src/ui-server.ts` | Local page on 127.0.0.1 with token, Host and Origin checks |
 | `src/adapters/*` | Fake, Claude Code, Codex |
+| `src/keys.ts` | API keys, in the user's own folder |
+| `src/team.ts`, `src/mcp-team.ts` | Notes between AIs: the app's side and the AI's tools |
 | `src/mcp-files.ts` | File tools given to Codex in place of a shell |
 | `ui/` | React page |
 
@@ -29,7 +31,7 @@ used through its official CLI and their own subscription login. A private Git re
   as commits and as `refs/hivemind/backup/*`.
 - **Undo** is a new revert commit. If later work touches the same lines it stops and changes nothing.
 - **Local state** lives in `.git/hivemind/`, so it can never sync.
-- **Live server messages** are a closed list: `hello`, `console`, `status`, `pushed`. There is no
+- **Live server messages** are a closed list: `hello`, `console`, `status`, `chat`, `note`, `pushed`. There is no
   message that carries a prompt to run, and the client has no handler that starts an AI.
 - **Join code** is never sent. Both sides prove they know it with HMAC over fresh nonces.
 - **Claude** runs with `--restricted` (no shell, file tools confined to the folder), an explicit
@@ -37,3 +39,9 @@ used through its official CLI and their own subscription login. A private Git re
 - **Codex** runs with `shell_tool` off and a read-only sandbox. It can only change files through
   HiveMind's own file tools, which check every path. Approach chosen over "Codex shell on inside
   its sandbox", which would break the no-shell rule.
+- **Notes** wait in the receiver's app. A working AI collects them after a tool call (a Claude Code hook, or
+  the result of HiveMind's file tools for Codex). Nothing else reads them, so they can't start a run.
+  Tools reach the app through a port on 127.0.0.1 with a new token per run, kept in `.git/hivemind/`.
+- **API keys** are opt-in per AI and project. The page can set or remove a key but never read it. Keys that show
+  up in prompts, output, chat or records are blanked. Overflow starts a second run in the same AI session.
+  Waiting inside the first run would have held up everyone's sync.

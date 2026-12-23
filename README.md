@@ -1,10 +1,11 @@
 # HiveMind
 
 Several people work on one project. Each has a full copy of the folder and their own AI.
-You can only prompt your own AI, with your own subscription. No API keys.
+You can only prompt your own AI, with your own account. API keys are optional.
 
 - A private Git repo carries the files, so sync works even when the host is offline.
 - The host's app also runs a small live server: shared console, who is online, "go pull" notes.
+- Built-in chat for people, and short notes between AIs that work at the same time.
 - Supported AIs: Claude Code and Codex.
 
 ## Set up each PC
@@ -73,6 +74,24 @@ The page opens in your browser. Keep its link to yourself.
 
 Windows may ask to allow Node through the firewall when you host. Allow private networks only.
 
+## API keys (optional)
+
+Your account is the default. In **Settings** you can save a key per AI and pick:
+
+- **My account only**
+- **My account first, then my API key.** When the account hits its limit, HiveMind asks before it spends money. You can turn the question off.
+- **My API key only**
+
+Keys are saved in `.hivemind/keys.json` in your user folder, outside every project. It is a plain file that only your PC user should be able to read. The key goes to your own AI and nowhere else. API keys in your environment are ignored.
+
+Claude runs on a key stop at about $5 each; change that in Settings. Codex has no such limit, so set one in your OpenAI account.
+
+## Chat and AI notes
+
+- **Chat** goes through the host and is saved on the host's PC. It needs the host online. AIs can't see it.
+- **Notes** let your AI tell a teammate's AI about something it relies on, such as a renamed function. A working AI gets the note during its run. An idle one gets it with its owner's next prompt. A note never starts an AI.
+- Everyone sees all notes in the console. Turn them off for your AI in Settings.
+
 ## Good to know
 
 - **Conflicts.** If two people change the same lines, sync stops and shows both. Pick one, edit, or ask your AI. Copies stay in Git under `refs/hivemind/backup/`.
@@ -87,6 +106,7 @@ Windows may ask to allow Node through the firewall when you host. Allow private 
 - Everyone in the project can read all prompts and AI answers, live and in the repo. Don't type secrets.
 - Never synced, in or out: `.claude/`, `.codex/`, `.agents/`, `.mcp.json`, any `.env` file, keys, `.npmrc`, `node_modules`, links, inner Git repos, files over 50 MB. If the repo already holds one of these (also `.env.example`), HiveMind refuses it until someone removes it.
 - Your AI has no shell and can only touch the project folder. It can't run tests or install packages; you do that.
+- A note from a teammate's AI is outside text that reaches your AI. It is marked as information, but a bad teammate could try to trick your AI with it. Turn notes off if that worries you.
 - HiveMind checks file names, not what is inside. Only work with people you trust, and look at the diff before you run code they or their AI wrote.
 
 ## Develop
@@ -95,5 +115,5 @@ Windows may ask to allow Node through the firewall when you host. Allow private 
 npm test
 ```
 
-Try it with no AI login: set `HIVEMIND_FAKE_AI=1` before starting. The Fake AI obeys lines such as `write notes.txt hello`.
+Try it with no AI login: set `HIVEMIND_FAKE_AI=1` before starting. The Fake AI obeys lines such as `write notes.txt hello`, `note hi` and `limit`.
 Design notes: [docs/DESIGN.md](docs/DESIGN.md).

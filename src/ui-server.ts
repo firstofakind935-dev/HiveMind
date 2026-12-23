@@ -45,6 +45,8 @@ export class UiServer {
     this.wss.on('error', () => { /* reported through http */ });
     app.on('state', () => this.toAll({ type: 'state', state: app.state() }));
     app.on('console', (event) => this.toAll({ type: 'console', event }));
+    app.on('chat', (message) => this.toAll({ type: 'chat', message }));
+    app.on('chatReset', () => this.toAll({ type: 'chatAll', messages: app.chat }));
     app.on('consoleReset', () => this.toAll({ type: 'consoleAll', events: app.console }));
   }
 
@@ -83,6 +85,7 @@ export class UiServer {
       this.open.add(socket);
       socket.send(JSON.stringify({ type: 'state', state: this.app.state() }));
       socket.send(JSON.stringify({ type: 'consoleAll', events: this.app.console }));
+      socket.send(JSON.stringify({ type: 'chatAll', messages: this.app.chat }));
       socket.on('message', (d) => void this.call(socket, parse(d.toString())));
     });
   }

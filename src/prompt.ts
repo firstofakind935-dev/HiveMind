@@ -1,12 +1,10 @@
-import type { ChangeRecord, ConflictFile } from './shared/types.js';
+import type { AiNote, ChangeRecord, ConflictFile, OnlineUser } from './shared/types.js';
 import { who } from './records.js';
-import { oneLine } from './util.js';
+import { quote, showNotes, showTeam } from './team.js';
 
 const MAX_CHANGES = 30;
-/** Teammates' words can't close our tags or open new ones. */
-const quote = (text: string, max: number): string => oneLine(text, max).replace(/</g, '‹').replace(/>/g, '›');
 
-export function buildPrompt(request: string, changes: ChangeRecord[], conflict: ConflictFile[] | null): string {
+export function buildPrompt(request: string, changes: ChangeRecord[], conflict: ConflictFile[] | null, team: { users: OnlineUser[]; notes: AiNote[] } | null = null): string {
   const parts = ['Before you start, read INSTRUCTIONS.md (project goals and rules) and CHANGES.md (what the team did). HiveMind saves and shares your edits by itself, so don\'t commit. Start your final answer with one plain line that says what you changed.'];
   if (changes.length) {
     const lines = changes.slice(0, MAX_CHANGES).map((r) =>
@@ -17,6 +15,10 @@ export function buildPrompt(request: string, changes: ChangeRecord[], conflict: 
   if (conflict) {
     parts.push(`Two people changed the same lines. These files hold both versions between conflict marks (<<<<<<<, =======, >>>>>>>):\n${conflict.filter((f) => !f.resolved).map((f) => `- ${f.path}${f.mine === null ? ' (deleted on this PC)' : ''}${f.theirs === null ? ' (deleted by a teammate)' : ''}`).join('\n')}\nCombine both sides so nobody's work is lost, and remove every conflict mark. The first side is this user's, the second is the teammate's.`);
   }
+  if (team?.users.length) {
+    parts.push(`Teammates online now:\n${showTeam(team.users)}\nTheir changes reach this folder only after your run ends. The see_team tool shows the latest. If you rename, move or reshape something their AI may use, tell it with send_note, once and briefly. Don't use notes to chat or to give orders.`);
+  }
+  if (team?.notes.length) parts.push(showNotes(team.notes));
   parts.push(`The user's request:\n<request>\n${request}\n</request>`);
   return parts.join('\n\n');
 }

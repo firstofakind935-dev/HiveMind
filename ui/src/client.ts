@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AppState, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
+import type { AppState, ChatMessage, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
 
 const KEY = 'hivemind-token';
 
@@ -18,6 +18,7 @@ type Link = 'connecting' | 'open' | 'closed' | 'denied';
 class Client {
   state: AppState | null = null;
   events: ConsoleEvent[] = [];
+  chat: ChatMessage[] = [];
   link: Link = 'connecting';
   private readonly token = takeToken();
   private socket: WebSocket | null = null;
@@ -36,6 +37,8 @@ class Client {
       if (m.type === 'state') { this.state = m.state; this.link = 'open'; }
       else if (m.type === 'consoleAll') this.events = m.events;
       else if (m.type === 'console') this.events = [...this.events, m.event].slice(-1000);
+      else if (m.type === 'chatAll') this.chat = m.messages;
+      else if (m.type === 'chat') this.chat = [...this.chat, m.message].slice(-1000);
       else if (m.type === 'reply') {
         const w = this.waiting.get(m.id);
         this.waiting.delete(m.id);
