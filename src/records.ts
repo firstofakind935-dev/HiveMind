@@ -11,8 +11,8 @@ export function slug(name: string): string {
 }
 
 export function newRecord(fields: Omit<ChangeRecord, 'id' | 'time'>): ChangeRecord {
-  const time = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-  return { id: `${time.replace(/:/g, '-')}-${slug(fields.user)}-${newId(6)}`, time, ...fields };
+  const time = new Date().toISOString();
+  return { id: `${time.replace(/[:.]/g, '-')}-${slug(fields.user)}-${newId(6)}`, time, ...fields };
 }
 
 export const recordPath = (id: string): string => `${RECORD_DIR}/${id}.json`;

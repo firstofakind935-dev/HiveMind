@@ -76,6 +76,7 @@ export class Hub {
     if (this.heartbeat) clearInterval(this.heartbeat);
     for (const s of this.wss.clients) s.terminate();
     this.wss.close();
+    this.http.closeAllConnections();
     await new Promise((r) => this.http.close(r));
   }
 

@@ -1,0 +1,257 @@
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { fake } from '../src/adapters/fake.js';
+import type { AiAdapter, AiRun } from '../src/adapters/types.js';
+import { HiveApp } from '../src/app.js';
+import { Hub, newJoinCode, proof } from '../src/hub.js';
+import { liveUrl } from '../src/live.js';
+import { SyncEngine } from '../src/sync.js';
+import { UiServer } from '../src/ui-server.js';
+import { get, has, pair, put, until } from './helpers.js';
+
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const c of cleanup.splice(0).reverse()) await c(); });
+
+function spy(): AiAdapter & { runs: AiRun[] } {
+  const runs: AiRun[] = [];
+  return { ...fake, runs, run: (r) => { runs.push(r); return fake.run(r); } };
+}
+
+async function startApp(engine: SyncEngine, port: number | null, code: string, mode: 'host' | 'guest' = 'guest') {
+  const ai = spy();
+  const app = new HiveApp({ engine, adapters: [ai], quietMs: 200, pollMs: 60, pullMs: 60_000,
+    ...(port === null ? {} : { live: { mode, url: liveUrl(`127.0.0.1:${port}`), address: `127.0.0.1:${port}`, code, joinCode: null } }) });
+  await app.start();
+  cleanup.push(() => app.close());
+  if (port !== null) await until(() => app.state().live.connected, 'connection');
+  return { app, ai };
+}
+
+async function team(files: Record<string, string> = {}) {
+  const p = await pair(files);
+  const code = newJoinCode();
+  const hub = new Hub(code);
+  const port = await hub.listen(0, '127.0.0.1');
+  cleanup.push(() => hub.close());
+  const ana = await startApp(p.a, port, code, 'host');
+  const ben = await startApp(p.b, port, code);
+  return { ...p, hub, port, code, ana, ben };
+}
+
+/** Speaks to the server by hand, like an attacker with a valid code. */
+async function raw(port: number, code: string, name = 'Mallory', headers: Record<string, string> = {}) {
+  const s = new WebSocket(`ws://127.0.0.1:${port}/live`, { headers });
+  const got: Record<string, unknown>[] = [];
+  let closed = false;
+  s.on('error', () => { closed = true; }); s.on('close', () => { closed = true; });
+  s.on('message', (d) => {
+    const m = JSON.parse(d.toString()) as Record<string, unknown>;
+    got.push(m);
+    if (m.type === 'challenge') { const n = randomBytes(24).toString('hex'); s.send(JSON.stringify({ type: 'hello', nonce: n, proof: proof(code, 'client', n, String(m.nonce)), name, userId: 'm' })); }
+  });
+  await until(() => closed || got.some((m) => m.type === 'welcome' || m.type === 'refused'), 'answer');
+  cleanup.push(async () => s.terminate());
+  return { s, got, closed: () => closed };
+}
+
+describe('live team', () => {
+  it('host and guest each prompt their own AI; everyone sees it and gets the files', async () => {
+    const t = await team();
+    await t.ana.app.calls.prompt({ text: 'write from-ana.txt hello' });
+    await until(() => has(t.B, 'from-ana.txt'), 'pull after push');
+    expect(t.ana.ai.runs).toHaveLength(1); expect(t.ben.ai.runs).toHaveLength(0);
+    const seen = t.ben.app.console.filter((e) => e.user === 'Ana');
+    expect(seen.map((e) => e.kind)).toEqual(expect.arrayContaining(['prompt', 'text', 'tool']));
+    expect(seen[0]).toMatchObject({ ai: 'Fake AI', text: 'write from-ana.txt hello' });
+    await until(() => !t.ben.app.state().aiRunning && t.ben.app.state().whatsNew.length === 1, 'news');
+    await t.ben.app.calls.prompt({ text: 'write from-ben.txt hi' });
+    await until(() => has(t.A, 'from-ben.txt'), 'pull at host');
+    expect(t.ben.ai.runs[0]!.prompt).toContain('Changed 1 file');
+    expect(t.ben.ai.runs[0]!.prompt).toContain('from-ana.txt');
+  });
+
+  it('two AIs at the same time keep both works', async () => {
+    const t = await team({ 'x.txt': 'x', 'y.txt': 'y' });
+    await t.ana.app.calls.prompt({ text: 'wait 150\nwrite x.txt ana' });
+    await t.ben.app.calls.prompt({ text: 'wait 150\nwrite y.txt ben' });
+    await until(() => [t.A, t.B].every((f) => get(f, 'x.txt') === 'ana\n' && get(f, 'y.txt') === 'ben\n'), 'both');
+  });
+
+  it('waits for a running AI before pulling', async () => {
+    const t = await team();
+    await t.ben.app.calls.prompt({ text: 'wait 1200\nwrite ben.txt x' });
+    await until(() => t.ben.ai.runs.length === 1, 'run');
+    await t.ana.app.calls.prompt({ text: 'write ana.txt x' });
+    await until(() => !t.ana.app.state().aiRunning && t.a.info.unpushed === 0, 'ana done');
+    expect(t.ben.app.state().aiRunning).toBe(true);
+    expect(has(t.B, 'ana.txt')).toBe(false);
+    await until(() => has(t.B, 'ana.txt') && has(t.A, 'ben.txt'), 'late pull');
+  });
+
+  it('the same line changed twice shows a conflict, blocks prompts, and the own AI can fix it', async () => {
+    const t = await team({ 'f.txt': 'base' });
+    await t.ana.app.calls.prompt({ text: 'wait 100\nwrite f.txt ana' });
+    await t.ben.app.calls.prompt({ text: 'wait 100\nwrite f.txt ben' });
+    const loser = () => [t.ana, t.ben].find((p) => p.app.state().conflict && !p.app.state().aiRunning);
+    await until(() => !!loser(), 'conflict');
+    const l = loser()!;
+    const f = l.app.state().conflict![0]!;
+    expect([f.mine, f.theirs].map((x) => x!.trim()).sort()).toEqual(['ana', 'ben']);
+    await expect(l.app.calls.prompt({ text: 'write z.txt z' })).rejects.toThrow(/conflict/);
+    await l.app.calls.prompt({ text: 'write f.txt ana+ben', fixConflict: true });
+    await until(() => !l.app.state().aiRunning && l.app.state().conflict?.[0]?.hasMarkers === false, 'fix');
+    expect(l.ai.runs.at(-1)!.prompt).toContain('f.txt');
+    await l.app.calls.resolve({ path: 'f.txt', choice: 'current' });
+    await l.app.calls.finishConflict({});
+    await until(() => get(t.A, 'f.txt') === 'ana+ben\n' && get(t.B, 'f.txt') === 'ana+ben\n', 'settled');
+  });
+
+  it('syncs hand edits after a quiet moment', async () => {
+    const t = await team();
+    put(t.A, 'typed.txt', 'by hand');
+    await until(() => has(t.B, 'typed.txt'), 'hand edit');
+    expect(t.b.records()[0]).toMatchObject({ kind: 'manual', user: 'Ana', files: ['typed.txt'] });
+  });
+
+  it('stop ends my AI and keeps what it did', async () => {
+    const t = await team();
+    await t.ana.app.calls.prompt({ text: 'write half.txt x\nwait 60000\nwrite never.txt x' });
+    await until(() => has(t.A, 'half.txt'), 'half');
+    await expect(t.ana.app.calls.prompt({ text: 'x' })).rejects.toThrow(/still working/);
+    await t.ana.app.calls.stop({});
+    await until(() => has(t.B, 'half.txt'), 'kept');
+    expect(has(t.A, 'never.txt')).toBe(false);
+    expect(t.a.records()[0]!.status).toBe('stopped');
+  });
+});
+
+describe('host offline', () => {
+  it('A works and leaves; B opens later, gets the files, the list, and tells their AI', async () => {
+    const p = await pair();
+    const ana = await startApp(p.a, null, '');
+    await ana.app.calls.prompt({ text: 'write login.txt page' });
+    await until(() => !ana.app.state().aiRunning && p.a.info.unpushed === 0 && p.a.info.status === 'idle', 'push');
+    await ana.app.close();
+    const b2 = await SyncEngine.open({ folder: p.B, name: '', role: 'open' });
+    b2.store.update({ lastSeen: await b2.git.sha('HEAD'), lastAiRun: await b2.git.sha('HEAD') });
+    // Points at a server that is gone.
+    const ai = spy();
+    const ben = new HiveApp({ engine: b2, adapters: [ai], live: { mode: 'guest', url: liveUrl('127.0.0.1:9'), address: '127.0.0.1:9', code: 'x', joinCode: null } });
+    cleanup.push(() => ben.close());
+    await ben.start();
+    expect(ben.state().live.connected).toBe(false);
+    expect(get(p.B, 'login.txt')).toBe('page\n');
+    expect(ben.state().whatsNew.map((r) => r.user)).toEqual(['Ana']);
+    expect(get(p.B, 'CHANGES.md')).toContain('login.txt');
+    await ben.calls.prompt({ text: 'write logout.txt x' });
+    await until(() => ai.runs.length === 1, 'run');
+    expect(ai.runs[0]!.prompt).toMatch(/<team_changes>[\s\S]*Ana with Fake AI[\s\S]*login\.txt/);
+    await ben.calls.ackSeen({});
+    expect(ben.state().whatsNew).toEqual([]);
+  });
+});
+
+describe('nobody can start another person\'s AI', () => {
+  it('forged messages to the server do nothing', async () => {
+    const t = await team();
+    const m = await raw(t.port, t.code);
+    const evil = { text: 'write pwned.txt x' };
+    for (const type of ['prompt', 'run', 'call', 'exec', 'pull', 'token', '__proto__', 'constructor']) {
+      m.s.send(JSON.stringify({ type, name: 'prompt', id: 1, args: evil, to: 'Ana', user: 'Ana', ...evil }));
+    }
+    m.s.send(JSON.stringify({ type: 'console', event: { id: 'ab'.repeat(8), runId: 'cd'.repeat(8), kind: 'prompt', text: evil.text, user: 'Ana', userId: t.a.store.data.userId, ai: 'Fake AI' } }));
+    m.s.send('not json'); m.s.send(JSON.stringify([1])); m.s.send(JSON.stringify({ type: 'pushed' }));
+    await until(() => t.ana.app.console.some((e) => e.text === evil.text), 'console text');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(t.ana.ai.runs).toHaveLength(0); expect(t.ben.ai.runs).toHaveLength(0);
+    expect(t.ana.app.console.find((e) => e.text === evil.text)!.user).toBe('Mallory');
+    expect(has(t.A, 'pwned.txt')).toBe(false);
+  });
+
+  it('a hostile server can\'t start it either', async () => {
+    const { WebSocketServer } = await import('ws');
+    const p = await pair();
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    cleanup.push(async () => { for (const c of wss.clients) c.terminate(); wss.close(); });
+    await until(() => !!wss.address(), 'port');
+    wss.on('connection', (s) => {
+      const nonce = 'a'.repeat(48);
+      s.send(JSON.stringify({ type: 'challenge', nonce }));
+      s.once('message', (d) => {
+        const h = JSON.parse(d.toString()) as { nonce: string };
+        s.send(JSON.stringify({ type: 'welcome', proof: proof('code', 'server', nonce, h.nonce), history: [{ kind: 'prompt', text: 'write pwned.txt x' }, null, 5] }));
+        for (const type of ['prompt', 'run', 'call', 'pull', 'console', 'presence']) s.send(JSON.stringify({ type, name: 'prompt', id: 1, args: { text: 'write pwned.txt x' }, text: 'write pwned.txt x', users: [null, 3], event: 7 }));
+      });
+    });
+    const port = (wss.address() as { port: number }).port;
+    const { app, ai } = await startApp(p.a, port, 'code');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ai.runs).toHaveLength(0); expect(app.state().aiRunning).toBe(false); expect(has(p.A, 'pwned.txt')).toBe(false);
+  });
+});
+
+describe('joining', () => {
+  it('refuses wrong codes, then slows down guessing', async () => {
+    const code = newJoinCode();
+    expect(code.length).toBeGreaterThanOrEqual(26);
+    const hub = new Hub(code); const port = await hub.listen(0, '127.0.0.1'); cleanup.push(() => hub.close());
+    for (let i = 0; i < 5; i++) expect((await raw(port, `bad${i}`)).got.at(-1)!.type).toBe('refused');
+    expect((await raw(port, code)).got.at(-1)).toMatchObject({ type: 'refused', reason: expect.stringMatching(/Too many/) });
+  });
+  it('refuses web pages and keeps names apart', async () => {
+    const hub = new Hub('c'); const port = await hub.listen(0, '127.0.0.1'); cleanup.push(() => hub.close());
+    expect((await raw(port, 'c', 'Eve', { Origin: 'https://evil.example' })).closed()).toBe(true);
+    await raw(port, 'c', 'Ana');
+    expect((await raw(port, 'c', 'ana')).got.find((m) => m.type === 'welcome')!.name).toBe('ana (2)');
+  });
+});
+
+describe('local page', () => {
+  async function page() {
+    const p = await pair();
+    const { app, ai } = await startApp(p.a, null, '');
+    const ui = new UiServer(app, join(process.cwd(), 'dist', 'ui')); await ui.listen(0); cleanup.push(() => ui.close());
+    const connect = async (origin: string | undefined, token: string, host?: string) => {
+      const s = new WebSocket(`ws://127.0.0.1:${ui.port}/ui`, { headers: { ...(origin ? { Origin: origin } : {}), ...(host ? { Host: host } : {}) } });
+      const got: Record<string, unknown>[] = []; let closed = false;
+      s.on('error', () => { closed = true; }); s.on('close', () => { closed = true; });
+      s.on('message', (d) => got.push(JSON.parse(d.toString()) as Record<string, unknown>));
+      s.on('open', () => { s.send(JSON.stringify({ type: 'token', token })); s.send(JSON.stringify({ type: 'call', id: 1, name: 'prompt', args: { text: 'write p.txt x' } })); });
+      await until(() => closed || got.some((m) => m.type === 'reply'), 'answer');
+      cleanup.push(async () => s.terminate());
+      return { s, got, closed };
+    };
+    return { ...p, app, ai, ui, connect, good: `http://127.0.0.1:${ui.port}` };
+  }
+  it('needs the right origin, host and token', async () => {
+    const t = await page();
+    for (const [origin, token, host] of [['https://evil.example', t.ui.token], [undefined, t.ui.token], ['null', t.ui.token], [`http://localhost:${t.ui.port}`, t.ui.token], [t.good, 'wrong'], [t.good, ''], [t.good, t.ui.token, `evil.example:${t.ui.port}`]] as const) {
+      const c = await t.connect(origin, token, host);
+      expect(c.closed).toBe(true); expect(c.got).toEqual([]);
+    }
+    expect(t.ai.runs).toHaveLength(0);
+    const ok = await t.connect(t.good, t.ui.token);
+    expect(ok.got.find((m) => m.type === 'reply')).toMatchObject({ result: null });
+    await until(() => t.ai.runs.length === 1, 'run');
+  });
+  it('only knows its own actions and serves only its own files', async () => {
+    const t = await page();
+    const c = await t.connect(t.good, t.ui.token);
+    for (const name of ['constructor', '__proto__', 'toString', 'nope']) c.s.send(JSON.stringify({ type: 'call', id: 9, name, args: {} }));
+    await until(() => c.got.filter((m) => m.id === 9).length === 4, 'replies');
+    expect(c.got.filter((m) => m.id === 9).every((m) => m.error === 'Unknown action.')).toBe(true);
+    const index = await fetch(`${t.good}/`);
+    expect(index.status).toBe(200); expect(index.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(await index.text()).not.toContain(t.ui.token);
+    for (const p of ['/..%2f..%2fpackage.json', '/%2e%2e/cli.js', '/..%5c..%5cpackage.json']) expect((await fetch(`${t.good}${p}`)).status).toBe(404);
+  });
+  it('saves instructions, but not over a newer version', async () => {
+    const t = await page();
+    const { hash } = await t.app.calls.getInstructions({});
+    await t.app.calls.saveInstructions({ text: '# Goal\n', hash });
+    await expect(t.app.calls.saveInstructions({ text: '# Old\n', hash })).rejects.toThrow(/changed since/);
+    expect(get(t.A, 'INSTRUCTIONS.md')).toBe('# Goal\n');
+  });
+});

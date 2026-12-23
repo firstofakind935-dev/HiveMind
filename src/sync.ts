@@ -478,7 +478,7 @@ export class SyncEngine extends EventEmitter {
     });
   }
 
-  finishConflict(): Promise<SyncStatus> {
+  finishConflict(helper?: { ai: string; prompt: string; summary: string }): Promise<SyncStatus> {
     return this.exclusive(async () => {
       if (!(await this.inMerge())) throw new Error('There is no conflict now.');
       if ((await this.unmerged()).size) throw new Error('Settle every file first.');
@@ -486,8 +486,8 @@ export class SyncEngine extends EventEmitter {
       await this.git.run(['commit', '-q', '--no-edit']);
       const { name, userId, conflictFiles } = this.store.data;
       await this.commitWith(newRecord({
-        user: name, userId, kind: 'conflict', ai: null, prompt: null, status: 'done',
-        summary: `Settled a conflict in ${conflictFiles.join(', ') || 'the merge'}`, files: conflictFiles,
+        user: name, userId, kind: 'conflict', ai: helper?.ai ?? null, prompt: helper?.prompt ?? null, status: 'done',
+        summary: `Settled a conflict in ${conflictFiles.join(', ') || 'the merge'}${helper ? `. ${helper.summary}` : ''}`, files: conflictFiles,
       }));
       this.store.update({ conflictFiles: [] });
       return this.syncNow();
