@@ -3,7 +3,7 @@
 param([string]$Setup)
 $ErrorActionPreference = 'Stop'
 $shots = New-Item -ItemType Directory -Force shots
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 function Shot($name) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -32,13 +32,15 @@ $url = (Get-Content $running | ConvertFrom-Json).url
 'Started from the shortcut'
 
 $page = Start-Process node "installer\check-page.mjs `"$url`" `"$shots`"" -PassThru -NoNewWindow
-$shell = New-Object -ComObject WScript.Shell
-Wait-For 'the folder window' { $shell.AppActivate('Choose a project folder') } | Out-Null
+$ui = [System.Windows.Automation.AutomationElement]
+function Find($root, $scope, $property, $value) { $root.FindFirst($scope, (New-Object System.Windows.Automation.PropertyCondition $property, $value)) }
+$window = Wait-For 'the folder window' { Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' }
 Start-Sleep 1
 Shot 'folder-window'
-Set-Clipboard $project
-$shell.AppActivate('Choose a project folder') | Out-Null
-$shell.SendKeys('^v'); Start-Sleep -Milliseconds 700; $shell.SendKeys('{ENTER}')
+$box = Wait-For 'the Folder box' { Find $window 'Descendants' $ui::AutomationIdProperty '1152' }
+$box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($project)
+$button = Find $window 'Children' $ui::AutomationIdProperty '1'
+$button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 if (!$page.WaitForExit(60000)) { Shot 'failed'; throw 'The page check hangs' }
 if ($page.ExitCode -ne 0) { Shot 'failed'; throw 'The page check failed' }
 if (!(Test-Path "$project\INSTRUCTIONS.md")) { throw 'The project was not set up' }
