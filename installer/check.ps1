@@ -32,6 +32,7 @@ $url = (Get-Content $running | ConvertFrom-Json).url
 'Started from the shortcut'
 
 $page = Start-Process node "installer\check-page.mjs `"$url`" `"$shots`"" -PassThru -NoNewWindow
+$null = $page.Handle # without this, PowerShell forgets the exit code
 $ui = [System.Windows.Automation.AutomationElement]
 function Find($root, $scope, $property, $value) { $root.FindFirst($scope, (New-Object System.Windows.Automation.PropertyCondition $property, $value)) }
 $window = Wait-For 'the folder window' { Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' }
