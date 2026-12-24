@@ -40,19 +40,32 @@ Function Launch
   ExecShell "" "$DESKTOP\HiveMind.lnk"
 FunctionEnd
 
-; A running HiveMind keeps node.exe locked.
+; Windows locks the files of a program that runs.
 !macro CloseFirst un
+Function ${un}CheckFree
+  ${If} ${FileExists} "$1"
+    ClearErrors
+    FileOpen $0 "$1" a
+    ${If} ${Errors}
+      StrCpy $2 "1"
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 Function ${un}CloseFirst
   again:
-  ${If} ${FileExists} "$INSTDIR\node.exe"
-    ClearErrors
-    FileOpen $0 "$INSTDIR\node.exe" a
-    ${If} ${Errors}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "HiveMind is still open. Close its window, then press Retry." /SD IDCANCEL IDRETRY again
-      SetErrorLevel 3
-      Abort "HiveMind is still open."
-    ${EndIf}
-    FileClose $0
+  StrCpy $2 ""
+  StrCpy $1 "$INSTDIR\app\HiveMind.exe"
+  Call ${un}CheckFree
+  StrCpy $1 "$INSTDIR\app\resources\node.exe"
+  Call ${un}CheckFree
+  StrCpy $1 "$INSTDIR\node.exe"
+  Call ${un}CheckFree
+  ${If} $2 == "1"
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "HiveMind is still open. Close it, then press Retry." /SD IDCANCEL IDRETRY again
+    SetErrorLevel 3
+    Abort "HiveMind is still open."
   ${EndIf}
 FunctionEnd
 !macroend
@@ -87,10 +100,12 @@ Section
   Call CloseFirst
   RMDir /r "$INSTDIR\app"
   SetOutPath "$INSTDIR"
-  File "${STAGE}/node.exe"
-  File "${STAGE}/NODE-LICENSE.txt"
+  ; Left over from version 0.1, which ran in the browser.
+  Delete "$INSTDIR\node.exe"
+  Delete "$INSTDIR\NODE-LICENSE.txt"
   File "hivemind.ico"
-  File /r "${STAGE}/app"
+  SetOutPath "$INSTDIR\app"
+  File /r "${STAGE}/*.*"
 
   Call FindGit
   ${If} $1 == ""
@@ -106,9 +121,9 @@ Section
     ${EndIf}
   ${EndIf}
 
-  SetOutPath "$PROFILE"
-  CreateShortCut "$DESKTOP\HiveMind.lnk" "$INSTDIR\node.exe" '"$INSTDIR\app\dist\cli.js" start' "$INSTDIR\hivemind.ico" 0 SW_SHOWMINIMIZED "" "Work on one project together, each with your own AI"
-  CreateShortCut "$SMPROGRAMS\HiveMind.lnk" "$INSTDIR\node.exe" '"$INSTDIR\app\dist\cli.js" start' "$INSTDIR\hivemind.ico" 0 SW_SHOWMINIMIZED "" "Work on one project together, each with your own AI"
+  SetOutPath "$PROFILE" ; where the shortcuts start
+  CreateShortCut "$DESKTOP\HiveMind.lnk" "$INSTDIR\app\HiveMind.exe" "" "$INSTDIR\hivemind.ico" 0 SW_SHOWNORMAL "" "Work on one project together, each with your own AI"
+  CreateShortCut "$SMPROGRAMS\HiveMind.lnk" "$INSTDIR\app\HiveMind.exe" "" "$INSTDIR\hivemind.ico" 0 SW_SHOWNORMAL "" "Work on one project together, each with your own AI"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" DisplayName "HiveMind"

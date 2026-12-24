@@ -55,4 +55,7 @@ used through its official CLI and their own login, or an API key if they choose.
 - **Start page** refuses folders that would give the AI too much (home, Desktop, drives), and asks first when a folder already
   has an online repo or sits in a cloud folder. "Just me" uses a bare repo in `~/.hivemind/history` as origin, so the sync
   engine works the same with or without GitHub.
+- **Desktop app** (`installer/shell/main.cjs`) is a thin Electron window. The engine stays a separate Node.js process, because
+  the AIs start HiveMind's tools with that same Node.js. The two talk in JSON lines over stdin and stdout; when the window
+  is gone, stdin closes and the engine quits. The page has no access to Node or Electron, and can't leave its own address.
 - **Installer** is per user, without admin rights, and carries its own Node.js. Removing it leaves projects and history alone.

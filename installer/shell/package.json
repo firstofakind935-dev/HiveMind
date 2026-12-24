@@ -1,0 +1,1 @@
+{ "name": "hivemind-app", "productName": "HiveMind", "version": "0.2.0", "description": "HiveMind", "author": "HiveMind", "private": true, "main": "main.cjs" }

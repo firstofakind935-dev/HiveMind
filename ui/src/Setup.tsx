@@ -26,7 +26,7 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
   const off = busy || stopped || setup.gitMissing || setup.ask !== null;
   const picking = busy && setup.busy!.startsWith('Choose');
 
-  if (stopped && quitting) return <div className="notice"><img src="/icon.svg" alt="" width="56" /><h1>HiveMind is closed</h1><p>You can close this tab.</p></div>;
+  if (stopped && quitting) return <div className="notice"><img src="/icon.svg" alt="" width="56" /><h1>HiveMind is closed</h1><p>You can close this window.</p></div>;
 
   return (
     <div className="setup">

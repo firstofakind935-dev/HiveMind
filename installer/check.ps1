@@ -1,4 +1,4 @@
-﻿# Installs HiveMind for real, opens it from the desktop shortcut, picks a folder in the Windows folder window,
+﻿# Installs HiveMind for real, opens the app from the desktop shortcut, picks a folder in the Windows folder window,
 # and removes it again. Run by GitHub Actions. Usage: check.ps1 <HiveMind-Setup.exe>
 param([string]$Setup)
 $ErrorActionPreference = 'Stop'
@@ -25,16 +25,30 @@ if ($p.ExitCode -ne 0) { throw "Setup ended with $($p.ExitCode)" }
 if (!(Test-Path $link)) { throw 'No desktop shortcut' }
 'Installed'
 
-Start-Process $link
 $running = "$env:USERPROFILE\.hivemind\running.json"
-Wait-For 'HiveMind to start' { Test-Path $running } | Out-Null
-$url = (Get-Content $running | ConvertFrom-Json).url
-'Started from the shortcut'
-
-$page = Start-Process node "installer\check-page.mjs `"$url`" `"$shots`"" -PassThru -NoNewWindow
-$null = $page.Handle # without this, PowerShell forgets the exit code
 $ui = [System.Windows.Automation.AutomationElement]
 function Find($root, $scope, $property, $value) { $root.FindFirst($scope, (New-Object System.Windows.Automation.PropertyCondition $property, $value)) }
+function Engines { @(Get-Process node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir*" }) }
+
+# Like a user: from the desktop, look, close.
+Start-Process $link
+Wait-For 'the engine' { Test-Path $running } | Out-Null
+$main = Wait-For 'the HiveMind window' { Get-Process HiveMind -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'HiveMind' } | Select-Object -First 1 }
+Start-Sleep 3
+Shot 'desktop-app'
+if ((Engines)[0].MainWindowHandle -ne 0) { throw 'The engine shows a window of its own' }
+$busy = Start-Process $Setup '/S' -Wait -PassThru
+if ($busy.ExitCode -eq 0) { throw 'Setup replaced files while HiveMind was open' }
+$main.CloseMainWindow() | Out-Null
+Wait-For 'everything to stop' { !(Engines) -and !(Get-Process HiveMind -ErrorAction SilentlyContinue) -and !(Test-Path $running) } | Out-Null
+'Opened from the shortcut and closed'
+
+$exe = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+Start-Process $exe '--remote-debugging-port=9333'
+Wait-For 'the engine' { Test-Path $running } | Out-Null
+
+$page = Start-Process node "installer\check-page.mjs http://127.0.0.1:9333 `"$shots`"" -PassThru -NoNewWindow
+$null = $page.Handle # without this, PowerShell forgets the exit code
 $window = Wait-For 'the folder window' { Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' }
 Start-Sleep 1
 Shot 'folder-window'
@@ -54,9 +68,9 @@ if (!$page.WaitForExit(60000)) { Shot 'failed'; throw 'The page check hangs' }
 if ($page.ExitCode -ne 0) { Shot 'failed'; throw 'The page check failed' }
 if (!(Test-Path "$project\INSTRUCTIONS.md")) { throw 'The project was not set up' }
 
-Wait-For 'HiveMind to quit' { !(Test-Path $running) } | Out-Null
+Wait-For 'HiveMind to quit' { !(Test-Path $running) -and !(Engines) -and !(Get-Process HiveMind -ErrorAction SilentlyContinue) } | Out-Null
 Start-Sleep 2
 $p = Start-Process "$dir\uninstall.exe" '/S' -PassThru -Wait
-Wait-For 'removal' { !(Test-Path "$dir\node.exe") -and !(Test-Path $link) } | Out-Null
+Wait-For 'removal' { !(Test-Path "$dir") -and !(Test-Path $link) } | Out-Null
 if (!(Test-Path "$project\index.html") -or !(Get-ChildItem "$env:USERPROFILE\.hivemind\history")) { throw 'Removing HiveMind touched the project' }
 'Removed. The project and its history are still there.'

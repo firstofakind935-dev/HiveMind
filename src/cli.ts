@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { adapters } from './adapters/index.js';
 import { hivemindHome } from './keys.js';
@@ -34,7 +35,7 @@ async function main(): Promise<void> {
     allowPositionals: true,
     options: {
       folder: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' }, code: { type: 'string' }, bind: { type: 'string' },
-      port: { type: 'string' }, 'ui-port': { type: 'string' }, 'new-code': { type: 'boolean' }, 'no-browser': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      port: { type: 'string' }, 'ui-port': { type: 'string' }, 'new-code': { type: 'boolean' }, 'no-browser': { type: 'boolean' }, shell: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
   const [command = 'start', address, ...extra] = positionals;
@@ -44,7 +45,7 @@ async function main(): Promise<void> {
   const need = (key: 'folder' | 'repo' | 'name' | 'code'): string => { const x = v[key]; if (!x) throw new Error(`--${key} is needed. Run "hivemind --help".`); return x; };
   const uiPort = portNumber(v['ui-port'], 4750);
 
-  if (command === 'start') { await startPage(uiPort, !v['no-browser']); return; }
+  if (command === 'start') { await startPage(uiPort, !v['no-browser'], v.shell === true); return; }
 
   const folder = need('folder');
   if (command === 'join' && !address) throw new Error('The server address is missing. Run "hivemind --help".');
@@ -74,24 +75,58 @@ function quitWith(close: () => Promise<void>, ui: UiServer): () => void {
 }
 
 /** The start page. A second start shows the page that is already open. */
-async function startPage(uiPort: number, browser: boolean): Promise<void> {
+async function startPage(uiPort: number, browser: boolean, inShell: boolean): Promise<void> {
   widenPath();
+  const shell = inShell ? new Shell() : null;
   const file = join(hivemindHome(), 'running.json');
   let last: { url?: unknown } = {};
   try { last = JSON.parse(readFileSync(file, 'utf8')) as typeof last; } catch { /* not running */ }
   if (typeof last.url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/#[\w-]+$/.test(last.url)) {
     const alive = await fetch(last.url.split('#')[0]!, { signal: AbortSignal.timeout(1500) }).then(async (r) => r.ok && (await r.text()).includes('<title>HiveMind</title>')).catch(() => false);
+    if (alive && shell) { shell.say({ type: 'url', url: last.url, mine: false }); process.exit(0); }
     if (alive) { console.log('HiveMind is already running.'); if (browser) openPage(last.url); return; }
   }
   let quit = (): void => undefined;
-  const setup = new Setup({ adapters: adapters(), quit: () => quit() });
+  const setup = new Setup({ adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal: AbortSignal) => shell.pick(signal) } : {}) });
   const ui = new UiServer(setup);
   quit = quitWith(async () => { rmSync(file, { force: true }); await setup.close(); }, ui);
   const url = await ui.listen(uiPort);
   mkdirSync(hivemindHome(), { recursive: true, mode: 0o700 });
   writeFileSync(file, JSON.stringify({ url }), { mode: 0o600 });
+  if (shell) { shell.onQuit(() => quit()); shell.say({ type: 'url', url, mine: true }); return; }
   console.log(`HiveMind is running. Close this window to quit.\n\nYour page (keep this link private):\n  ${url}`);
   if (browser) openPage(url);
+}
+
+/** The desktop window that started us (installer/shell/main.cjs). JSON lines over stdin and stdout. */
+class Shell {
+  private next = 1;
+  private readonly picks = new Map<unknown, (path: string | null) => void>();
+  private stop: (() => void) | null = null;
+  private gone = false;
+  constructor() {
+    const lines = createInterface({ input: process.stdin });
+    lines.on('line', (line) => {
+      let m: { type?: unknown; id?: unknown; path?: unknown };
+      try { m = JSON.parse(line) as typeof m; } catch { return; }
+      if (m?.type === 'quit') this.end();
+      else if (m?.type === 'picked') { this.picks.get(m.id)?.(typeof m.path === 'string' ? m.path : null); this.picks.delete(m.id); }
+    });
+    // The window is gone, however that happened. Never stay behind it.
+    lines.on('close', () => this.end());
+    process.stdout.on('error', () => this.end());
+  }
+  private end(): void { if (this.gone) return; this.gone = true; if (this.stop) this.stop(); else process.exit(0); }
+  onQuit(stop: () => void): void { this.stop = stop; if (this.gone) stop(); }
+  say(o: object): void { process.stdout.write(JSON.stringify(o) + '\n'); }
+  pick(signal: AbortSignal): Promise<string | null> {
+    return new Promise((resolve) => {
+      const id = this.next++;
+      this.picks.set(id, resolve);
+      signal.addEventListener('abort', () => { this.picks.delete(id); resolve(null); }, { once: true });
+      this.say({ type: 'pick', id });
+    });
+  }
 }
 
 /** Programs installed a moment ago may be missing from the PATH a shortcut starts with. */

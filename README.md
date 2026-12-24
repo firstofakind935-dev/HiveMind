@@ -11,7 +11,7 @@ You can only prompt your own AI, with your own account. API keys are optional.
 ## Windows: the easy way
 
 1. Run `HiveMind-Setup.exe`. It brings everything along and installs Git if it is missing. Windows may warn about an unknown publisher, because the file is not signed: choose **More info**, then **Run anyway**.
-2. HiveMind opens. Choose your project folder. That's it: it makes the Git repo, the first version and the instruction files.
+2. HiveMind opens in its own window. Choose your project folder. That's it: it makes the Git repo, the first version and the instruction files.
 3. Later, open HiveMind from your desktop. Your projects are on the start page.
 
 You still need an AI: install [Claude Code](https://code.claude.com/docs/en/setup) or Codex and log in.
@@ -22,7 +22,9 @@ On the start page you pick how you work:
 - **With friends.** Paste the address of a new, empty, private GitHub repo. This also moves a "Just me" project online: pick the same folder again. Then press **Copy invite** and send it to your friends.
 - **Join a friend.** Paste the invite and choose an empty folder.
 
-HiveMind runs in a small window in your taskbar. Close it to quit. To update, run a newer setup file.
+Close the window to quit. If your AI is still working, HiveMind asks first. To update, close HiveMind and run a newer setup file.
+
+The app is a window (Electron) around the same page that `hivemind` opens in a browser on a Mac.
 
 The setup file is made by `installer/build.sh`. GitHub Actions builds and tests one for every push (Actions, newest run, **HiveMind-Setup**).
 

@@ -43,6 +43,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --prefix installer
       - run: sudo apt-get update -qq && sudo apt-get install -y nsis
       - run: installer/build.sh
       - uses: actions/upload-artifact@v4
@@ -61,7 +62,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: HiveMind-Setup
-      - run: npm install --no-save --ignore-scripts --no-audit --no-fund --prefix installer playwright-core@1
+      - run: npm ci --ignore-scripts --prefix installer
       - run: installer\check.ps1 .\HiveMind-Setup.exe
         shell: powershell
         timeout-minutes: 5
