@@ -62,8 +62,11 @@ used through its official CLI and their own login, or an API key if they choose.
   It takes number n+1 only from someone who has n; otherwise the app pulls, merges and tries again, as with Git.
 - **Volume and database.** New packs wait on the volume. When every member has confirmed one, or after 30 days, it moves to
   Postgres in one transaction and the file goes. Readers can't tell the difference. There must be exactly one server per volume.
-- **Group key** is made on the owner's PC and travels only in the invite. The server gets a token derived from it, to let people
+- **Group key** is made on the owner's PC and travels only in the text from "Copy key". The server gets a token derived from it, to let people
   join. Each member has their own login token and X25519 key pair, kept in `~/.hivemind/groups`, not in the project.
+- **One server for everybody.** The key text holds the group's id, its key and the owner's public key, and a server address only when it
+  isn't the shared one. The app reads the shared address from `server/address.txt` on `main` and remembers the last one.
+  Starting a group is open to all, so the server limits space per group, total space and new groups per address.
 - **Removing someone** makes a new key, handed to each remaining member's key pair, and proven to come from the owner. Each new key
   also locks the one before it, so new members can read old changes. The removed person keeps what they had.
 - **What the server can see:** who is online, sizes, times and counts. It could also refuse to deliver, but not read or forge.

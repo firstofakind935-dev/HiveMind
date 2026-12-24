@@ -5,14 +5,14 @@ import { client } from './client.ts';
 type Mode = SetupPlan['mode'];
 const MODES: Record<Mode, { label: string; about: string }> = {
   solo: { label: 'Just me', about: 'Everything stays on this PC. You can share the project later.' },
-  share: { label: 'With friends', about: 'Your friends get every change, on any network. It goes through your own server, or a private GitHub repo.' },
-  join: { label: 'Join a friend', about: 'Paste the invite your friend sent, then choose an empty folder.' },
+  share: { label: 'New group', about: 'HiveMind makes a key for this project. Everyone with the key gets every change, on any network.' },
+  join: { label: 'I have a key', about: 'Paste a key from a friend, or from your other PC. Then choose an empty folder.' },
 };
 
 export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean }) {
   const [mode, setMode] = useState<Mode>('solo');
   const [name, setName] = useState(setup.name);
-  const [via, setVia] = useState<'server' | 'repo'>('server');
+  const [via, setVia] = useState<'shared' | 'server' | 'repo'>('shared');
   const [server, setServer] = useState(setup.server ?? '');
   const [adminCode, setAdminCode] = useState('');
   const [repo, setRepo] = useState('');
@@ -21,12 +21,13 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
   const [quitting, setQuitting] = useState(false);
-  const plan: SetupPlan = { mode, name, via, server, adminCode, repo, invite, bind: bind || setup.addresses[0]?.ip };
+  const plan: SetupPlan = { mode, name, via: via === 'repo' ? 'repo' : 'server', server: via === 'server' ? server : '', adminCode, repo, invite, bind: bind || setup.addresses[0]?.ip };
   const run = async <K extends keyof SetupCalls>(call: K, args: SetupCalls[K]['args']) => {
     try { setError(''); await client.setupCall(call, args); } catch (e) { setError((e as Error).message); }
   };
   const busy = setup.busy !== null;
   const off = busy || stopped || setup.gitMissing || setup.ask !== null;
+  const unfinished = mode === 'share' && via === 'server' && !server.trim();
   const picking = busy && setup.busy!.startsWith('Choose');
 
   if (stopped && quitting) return <div className="notice"><img src="/icon.svg" alt="" width="56" /><h1>HiveMind is closed</h1><p>You can close this window.</p></div>;
@@ -63,16 +64,19 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
               </div>
               <p className="about">{MODES[mode].about}</p>
               <label className="field">Your name<input value={name} maxLength={40} autoComplete="off" onChange={(e) => setName(e.target.value)} /></label>
-              {mode === 'share' && <fieldset className="via"><legend className="away">What carries the changes?</legend>
-                <label className="tick"><input type="radio" name="via" checked={via === 'server'} onChange={() => setVia('server')} /> My HiveMind server</label>
-                <label className="tick"><input type="radio" name="via" checked={via === 'repo'} onChange={() => setVia('repo')} /> A GitHub repo</label>
-              </fieldset>}
+              {mode === 'share' && <details className="other"><summary>Use another way to share</summary>
+                <fieldset className="via"><legend className="away">What carries the changes?</legend>
+                  <label className="tick"><input type="radio" name="via" checked={via === 'shared'} onChange={() => setVia('shared')} /> The HiveMind server</label>
+                  <label className="tick"><input type="radio" name="via" checked={via === 'server'} onChange={() => setVia('server')} /> A private server</label>
+                  <label className="tick"><input type="radio" name="via" checked={via === 'repo'} onChange={() => setVia('repo')} /> A GitHub repo</label>
+                </fieldset>
+              </details>}
               {mode === 'share' && via === 'server' && <>
-                <label className="field">Address of your server<input value={server} spellCheck={false} autoComplete="off" placeholder="https://something.up.railway.app" onChange={(e) => setServer(e.target.value)} />
-                  <small>No server yet? <a href="https://github.com/firstofakind935-dev/HiveMind/blob/main/server/README.md" target="_blank" rel="noreferrer">Set one up on Railway</a>.</small></label>
+                <label className="field">Address of the private server<input value={server} spellCheck={false} autoComplete="off" placeholder="https://something.up.railway.app" onChange={(e) => setServer(e.target.value)} />
+                  <small><a href="https://github.com/firstofakind935-dev/HiveMind/blob/main/server/README.md" target="_blank" rel="noreferrer">How to run your own</a></small></label>
                 {setup.server && server.trim() === setup.server
                   ? <p className="hint">Your admin code is saved on this PC.</p>
-                  : <label className="field">Admin code<input type="password" value={adminCode} autoComplete="off" spellCheck={false} onChange={(e) => setAdminCode(e.target.value)} /><small>The ADMIN_CODE you set on Railway. Your friends don't need it.</small></label>}
+                  : <label className="field">Admin code<input type="password" value={adminCode} autoComplete="off" spellCheck={false} onChange={(e) => setAdminCode(e.target.value)} /><small>Only if the server has one.</small></label>}
               </>}
               {mode === 'share' && via === 'repo' && <>
                 <label className="field">Address of the repo<input value={repo} spellCheck={false} autoComplete="off" placeholder="https://github.com/you/project.git" onChange={(e) => setRepo(e.target.value)} />
@@ -80,11 +84,11 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
                 {setup.addresses.length > 1 && <label className="field">Friends reach this PC through<select value={plan.bind} onChange={(e) => setBind(e.target.value)}>
                   {setup.addresses.map((a) => <option key={a.ip} value={a.ip}>{a.tailscale ? 'Tailscale' : 'This network'} ({a.ip})</option>)}</select></label>}
               </>}
-              {mode === 'join' && <label className="field">Invite<textarea rows={3} value={invite} spellCheck={false} placeholder="hivemind-invite:…" onChange={(e) => setInvite(e.target.value)} /></label>}
+              {mode === 'join' && <label className="field">Key<textarea rows={3} value={invite} spellCheck={false} placeholder="hive-key:…" onChange={(e) => setInvite(e.target.value)} /></label>}
               <details>
                 <summary>Type the folder's path instead</summary>
                 <form className="row" onSubmit={(e) => { e.preventDefault(); void run('typeFolder', { ...plan, path }); }}>
-                  <input aria-label="Folder path" value={path} spellCheck={false} placeholder="C:\Projects\shop" onChange={(e) => setPath(e.target.value)} /><button disabled={!path.trim()}>Use this path</button>
+                  <input aria-label="Folder path" value={path} spellCheck={false} placeholder="C:\Projects\shop" onChange={(e) => setPath(e.target.value)} /><button disabled={!path.trim() || unfinished}>Use this path</button>
                 </form>
               </details>
             </fieldset>
@@ -92,7 +96,7 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
         </section>
 
         <section className="hive" aria-label="Projects">
-          <Comb setup={setup} off={off} busy={busy} choose={() => void run('chooseFolder', plan)} run={run} />
+          <Comb setup={setup} off={off || unfinished} busy={busy} choose={() => void run('chooseFolder', plan)} run={run} />
           <p className="step" role="status">{setup.busy ?? ''}{picking && <button onClick={() => void run('cancelChoose', {})}>Cancel</button>}</p>
         </section>
       </main>

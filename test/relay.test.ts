@@ -76,7 +76,7 @@ describe('locks', () => {
   it('takes only safe server addresses and whole invites', () => {
     expect(serverAddress('x.up.railway.app/')).toBe('https://x.up.railway.app');
     for (const bad of ['http://x.up.railway.app', 'https://u:p@x.com', 'ftp://x.com', 'nonsense', '']) expect(() => serverAddress(bad)).toThrow();
-    expect(() => readRelayInvite('hivemind-invite:abc')).toThrow(/not complete/);
+    expect(() => readRelayInvite('hive-key:abc')).toThrow(/not complete/);
   });
 });
 
@@ -161,7 +161,7 @@ describe('HiveMind server', () => {
     await until(() => b.s.app.state().sync.status === 'error', 'ben to be out');
     expect(b.s.app.state().sync.message).toMatch(/not in this group/);
     expect(has(w.dir('ben'), 'after.txt')).toBe(false); expect(has(w.dir('ben'), 'shop.txt')).toBe(true);
-    await expect(Relay.join(readRelayInvite(old), newId(8), 'ben', w.dir('home-x'))).rejects.toThrow(/invite does not work/);
+    await expect(Relay.join(readRelayInvite(old), newId(8), 'ben', w.dir('home-x'))).rejects.toThrow(/key does not work/);
     // The old key opens nothing that came after, even with the data in hand.
     const last = await db.query('SELECT data FROM pack_chunks WHERE group_id = $1 ORDER BY seq DESC, n LIMIT 1', [a.relay.group]);
     if (last.length) expect(() => b.relay.unlock('pack:99', Buffer.from(last[0]!.data))).toThrow();
@@ -189,7 +189,7 @@ describe('HiveMind server', () => {
   it('turns away strangers', async () => {
     const w = world(); const srv = await serve(w.root);
     const a = await host(w.root, srv.url);
-    await expect(Relay.create(srv.url, 'wrong-code-wrong-code', newId(8), 'Eve', w.dir('e'))).rejects.toThrow(/admin code is wrong/);
+    await expect(Relay.create(srv.url, 'wrong-code-wrong-code', newId(8), 'Eve', w.dir('e'))).rejects.toThrow(/admin code is missing or wrong/);
     const at = `${srv.url}/v1/groups/${a.relay.group}`;
     const status = async (path: string, init: RequestInit = {}) => (await fetch(at + path, init)).status;
     expect(await status('')).toBe(401); expect(await status('/packs?after=0')).toBe(401);
@@ -197,7 +197,7 @@ describe('HiveMind server', () => {
     expect(await status('', { headers: { authorization: a.relay.auth, origin: 'https://evil.example' } })).toBe(403);
     expect(await status('/packs?after=-1', { headers: { authorization: a.relay.auth } })).toBe(400);
     const wrong = { ...readRelayInvite((await a.s.app.calls.getInvite({})).invite), key: newKey().toString('base64url') };
-    await expect(Relay.join(wrong, newId(8), 'Eve', w.dir('e'))).rejects.toThrow(/invite does not work/);
+    await expect(Relay.join(wrong, newId(8), 'Eve', w.dir('e'))).rejects.toThrow(/key does not work/);
     const other = await Relay.create(srv.url, ADMIN, newId(8), 'Eve', w.dir('e'));
     expect(await status('/packs?after=0', { headers: { authorization: other.auth } })).toBe(401);
   });
@@ -223,8 +223,31 @@ describe('HiveMind server', () => {
     const { invite } = await a.app!.calls.getInvite({});
     const b = start('hb', 'Bens'); await b.calls.chooseFolder({ mode: 'join', name: 'Ben', invite: `Here:\n${invite}\n` }); await synced(b);
     expect(get(w.dir('Bens'), 'index.html')).toBe('hi');
-    expect(readFileSync(join(w.dir('Bens'), '.git/hivemind/state.json'), 'utf8')).not.toContain(JSON.parse(Buffer.from(invite.split(':')[1]!, 'base64url').toString()).k);
+    expect(readFileSync(join(w.dir('Bens'), '.git/hivemind/state.json'), 'utf8')).not.toContain(readRelayInvite(invite).key);
     await b.calls.leave({}); await b.calls.openProject({ folder: b.state().projects[0]!.folder }); await synced(b);
     expect(b.app!.state().live.mode).toBe('relay');
   }, 60_000);
+
+  it('needs only the key on the server everybody shares', async () => {
+    const w = world(); const srv = await serve(w.root, 0, { adminCode: undefined }); put(w.root, 'Game/a.txt', 'a'); mkdirSync(w.dir('Pc2'));
+    process.env.HIVEMIND_SERVER = srv.url; cleanup.push(async () => { delete process.env.HIVEMIND_SERVER; });
+    const start = (home: string, folder: string) => { const s = new Setup({ adapters: [fake], home: w.dir(home), pick: async () => w.dir(folder) }); cleanup.push(() => s.close()); return s; };
+    const synced = (s: Setup) => until(() => s.app?.state().sync.status === 'idle' && s.app.state().sync.lastSync !== null && s.app.state().live.connected, 'sync');
+    const a = start('ha', 'Game'); await a.calls.chooseFolder({ mode: 'share', via: 'server', name: 'Ana' }); await synced(a);
+    const { invite } = await a.app!.calls.getInvite({});
+    expect(invite).toMatch(/^hive-key:[\w-]{118}$/); expect(readRelayInvite(invite).server).toBe('');
+    const b = start('hb', 'Pc2'); await b.calls.chooseFolder({ mode: 'join', name: 'Ana', invite: invite.replace(/(.{30})/g, '$1\n') }); await synced(b);
+    expect(get(w.dir('Pc2'), 'a.txt')).toBe('a');
+    for (const bad of [invite.slice(0, -1), invite.slice(0, 40), invite.replace(/.(?=.{20}$)/, (c) => (c === 'A' ? 'B' : 'A'))]) expect(() => readRelayInvite(bad)).toThrow(/not complete/);
+    expect(readRelayInvite(`${invite}`).group).toBe(a.app!.state().group ? readRelayInvite(invite).group : '');
+  }, 60_000);
+
+  it('limits how much one group and one address can use', async () => {
+    const w = world(); const srv = await serve(w.root, 0, { adminCode: undefined, maxGroupBytes: 60_000, groupsPerDay: 2 });
+    const a = await host(w.root, srv.url);
+    put(w.root, 'a/big.txt', Array.from({ length: 6000 }, () => newId(8)).join('\n')); await a.s.engine.sync();
+    expect(a.s.app.state().sync).toMatchObject({ status: 'error', unpushed: 1 }); expect(a.s.app.state().sync.message).toMatch(/used all its space/);
+    await Relay.create(srv.url, '', newId(8), 'Eve', w.dir('e'));
+    await expect(Relay.create(srv.url, '', newId(8), 'Eve', w.dir('e'))).rejects.toThrow(/lot of groups/);
+  });
 });

@@ -16,13 +16,14 @@ import { WebSocketServer, type WebSocket } from 'ws';
 export type Rows = Record<string, any>[];
 export type Query = (sql: string, params?: unknown[]) => Promise<Rows>;
 export interface Db { query: Query; tx<T>(work: (q: Query) => Promise<T>): Promise<T> }
-export interface Options { db: Db; dir: string; adminCode: string; /** Then changes move to the database even if someone is still away. */ keepDays?: number; maxPackBytes?: number }
+export interface Options { db: Db; dir: string; /** Set it to make the server private: then only people with this code can start a group. */ adminCode?: string; /** Then changes move to the database even if someone is still away. */ keepDays?: number; maxPackBytes?: number; maxGroupBytes?: number; maxTotalBytes?: number; /** New groups from one address in a day. */ groupsPerDay?: number }
 
 const JSON_LIMIT = 512 * 1024;
 const REPLY_BYTES = 64 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
 const MAX_MEMBERS = 50;
-const MAX_GROUPS = 500;
+const MAX_GROUPS = 20_000;
+const MB = 1024 * 1024;
 const CHAT_KEPT = 500;
 const CONSOLE_KEPT = 400;
 const LIVE_LIMIT = 256 * 1024;
@@ -60,6 +61,7 @@ export class HiveServer {
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly timers: NodeJS.Timeout[] = [];
   private adminFails = { count: 0, until: 0 };
+  private made = { until: 0, by: new Map<string, number>() };
   private closing = false;
 
   constructor(options: Options) {
@@ -175,9 +177,14 @@ export class HiveServer {
 
   private async createGroup(req: IncomingMessage): Promise<unknown> {
     const now = Date.now();
+    if (this.made.until <= now) this.made = { until: now + 86_400_000, by: new Map() };
+    // Railway's edge sets this header itself, so a caller can't choose it.
+    const from = hash(String(req.headers['x-real-ip'] ?? req.socket.remoteAddress ?? ''));
+    const before = this.made.by.get(from) ?? 0;
+    if (before >= (this.o.groupsPerDay ?? 20)) throw new Refuse(429, 'enough groups today');
     if (this.adminFails.until <= now) this.adminFails = { count: 0, until: now + 60_000 };
     if (this.adminFails.count >= 20) throw new Refuse(429, 'slow down');
-    if (!same(String(req.headers['x-admin-code'] ?? ''), this.o.adminCode)) { this.adminFails.count++; throw new Refuse(403, 'wrong admin code'); }
+    if (this.o.adminCode && !same(String(req.headers['x-admin-code'] ?? ''), this.o.adminCode)) { this.adminFails.count++; throw new Refuse(403, 'wrong admin code'); }
     const b = await this.body(req);
     const member = this.readMember(b.member);
     if (typeof b.id !== 'string' || !ID.test(b.id) || typeof b.joinHash !== 'string' || !HASH.test(b.joinHash)) throw new Refuse(400, 'bad request');
@@ -187,6 +194,7 @@ export class HiveServer {
       if (!made.length) throw new Refuse(409, 'exists');
       await q('INSERT INTO members (group_id, id, token_hash, card, owner) VALUES ($1, $2, $3, $4, true)', [b.id, member.id, member.tokenHash, member.card]);
     });
+    this.made.by.set(from, (this.made.by.get(from) ?? 0) + 1);
     return {};
   }
 
@@ -253,6 +261,7 @@ export class HiveServer {
     await check(this.o.db.query);
     const max = this.o.maxPackBytes ?? 250 * 1024 * 1024;
     if (Number(req.headers['content-length'] ?? 0) > max) throw new Refuse(413, 'too big');
+    await this.room(group, Number(req.headers['content-length'] ?? 0));
     const temp = join(this.o.dir, 'incoming', randomBytes(12).toString('hex'));
     const seq = after + 1;
     try {
@@ -261,6 +270,7 @@ export class HiveServer {
         for await (const part of source) { size += part.length; if (size > max) throw new Refuse(413, 'too big'); yield part; }
       }, createWriteStream(temp, { mode: 0o600 }));
       if (!size) throw new Refuse(400, 'bad request');
+      await this.room(group, size);
       const f = await open(temp, 'r+'); try { await f.sync(); } finally { await f.close(); }
       await this.lock(group, async () => {
         await check(this.o.db.query);
@@ -278,6 +288,13 @@ export class HiveServer {
     this.toRoom(group, { type: 'pull' }, (p) => p.member !== me.id);
     void this.archive(group);
     return { seq };
+  }
+
+  /** One group can't use up the space of all the others. */
+  private async room(group: string, size: number): Promise<void> {
+    const used = (await this.o.db.query('SELECT coalesce(sum(size), 0) AS total, coalesce(sum(size) FILTER (WHERE group_id = $1), 0) AS mine FROM packs', [group]))[0]!;
+    if (Number(used.mine) + size > (this.o.maxGroupBytes ?? 500 * MB)) throw new Refuse(507, 'group storage full');
+    if (Number(used.total) + size > (this.o.maxTotalBytes ?? 4096 * MB)) throw new Refuse(507, 'full');
   }
 
   /** Frames of: number (4 bytes), length (4 bytes), data. */

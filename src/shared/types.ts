@@ -118,7 +118,7 @@ export interface UiCalls {
   setSettings: { args: { autoOverflow?: boolean; budgetUsd?: number | null; notes?: boolean }; result: null };
   overflow: { args: { accept: boolean; always?: boolean }; result: null };
   chat: { args: { text: string }; result: null };
-  /** The invite holds the group's key, so it only leaves the app on a click. */
+  /** This is the group's key, so it only leaves the app on a click. */
   getInvite: { args: Record<string, never>; result: { invite: string } };
   /** Everyone else gets a new key. */
   removeMember: { args: { id: string }; result: null };
@@ -157,7 +157,7 @@ export interface SetupState {
   gitMissing: boolean;
   projects: { folder: string; name: string; missing: boolean }[];
   addresses: { ip: string; tailscale: boolean }[];
-  /** The HiveMind server used last. Its admin code is saved, but never shown. */
+  /** The private server used last, if any. Its admin code is saved, but never shown. */
   server: string | null;
   /** Only in the desktop app. */
   update: UpdateState | null;

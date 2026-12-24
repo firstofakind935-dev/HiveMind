@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Git } from './git.js';
@@ -8,7 +9,7 @@ import type { StateStore } from './state.js';
 import { newId, oneLine } from './util.js';
 
 /** Kept in the user's own folder, never in the project. */
-interface Secrets { server: string; group: string; member: string; token: string; pair: Pair; owner: string; epoch: number; keys: Record<string, string> }
+interface Secrets { /** Empty: the shared server, wherever it is now. */ server: string; group: string; member: string; token: string; pair: Pair; owner: string; epoch: number; keys: Record<string, string> }
 export interface Invite { server: string; group: string; epoch: number; key: string; owner: string }
 interface Info {
   epoch: number; rev: number; lastSeq: number; box: string | null;
@@ -20,10 +21,10 @@ interface Person { id: string; name: string; pub: string; owner: boolean; remove
 /** final: trying again won't help until the user does something. */
 export class RelayError extends Error { constructor(message: string, readonly final: boolean, readonly reason = '') { super(message); } }
 
-export const OUT = 'You are not in this group any more. Your files stay on this PC. Ask for a new invite to join again.';
-export const OFFLINE = 'Can\'t reach your HiveMind server. Your work is saved here and will be sent later.';
-const PREFIX = 'hivemind-invite:';
-const HEX = /^[a-f0-9]{16,64}$/;
+export const OUT = 'You are not in this group any more. Your files stay on this PC. Ask for a new key to join again.';
+export const OFFLINE = 'Can\'t reach the HiveMind server. Your work is saved here and will be sent later.';
+const PREFIX = 'hive-key:';
+const ADDRESS_FILE = 'https://raw.githubusercontent.com/firstofakind935-dev/HiveMind/main/server/address.txt';
 const KEY = /^[A-Za-z0-9_-]{43}$/;
 const b64 = (b: Buffer): string => b.toString('base64url');
 const raw = (s: string): Buffer => Buffer.from(s, 'base64url');
@@ -37,14 +38,43 @@ export function serverAddress(text: string): string {
   return url.origin;
 }
 
+/** The server everybody shares. Its address is in the HiveMind repo, so it can move without a new version. */
+export async function sharedServer(home = hivemindHome()): Promise<string> {
+  if (process.env.HIVEMIND_SERVER) return serverAddress(process.env.HIVEMIND_SERVER);
+  const file = join(home, 'shared-server.txt');
+  const read = (text: string): string => { const line = text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#')); return line ? serverAddress(line) : ''; };
+  let reached = false;
+  try {
+    const res = await fetch(ADDRESS_FILE, { signal: AbortSignal.timeout(8000) });
+    if (res.ok) {
+      reached = true;
+      const found = read(await res.text());
+      if (found) { mkdirSync(home, { recursive: true, mode: 0o700 }); writeFileSync(file, found); return found; }
+    }
+  } catch { /* the last known address may still work */ }
+  try { const last = read(readFileSync(file, 'utf8')); if (last) return last; } catch { /* never known */ }
+  throw new RelayError(reached ? 'The shared HiveMind server is not set up yet. Try again later.' : OFFLINE, false);
+}
+
 export const isRelayInvite = (text: string): boolean => text.includes(PREFIX);
 export function readRelayInvite(text: string): Invite {
   try {
-    const o = JSON.parse(raw(/hivemind-invite:([A-Za-z0-9_-]+)/.exec(text.replace(/\s+/g, ''))![1]!).toString('utf8')) as Record<string, unknown>;
-    const { s, g, e, k, o: owner } = o;
-    if (typeof s === 'string' && typeof g === 'string' && HEX.test(g) && Number.isInteger(e) && typeof k === 'string' && KEY.test(k) && typeof owner === 'string' && KEY.test(owner)) return { server: serverAddress(s), group: g, epoch: e as number, key: k, owner };
+    // Chat apps break long lines, so spaces inside the key don't matter. The length and a checksum find the end.
+    const b = raw(/^[A-Za-z0-9_-]+/.exec(text.slice(text.indexOf(PREFIX) + PREFIX.length).replace(/\s+/g, ''))![0]);
+    const size = 84 + b[83]!;
+    if (b[0] === 1 && b.length >= size + 4 && b.subarray(size, size + 4).equals(check(b.subarray(0, size)))) {
+      const server = b.subarray(84, size).toString('utf8');
+      return { server: server && serverAddress(server), group: b.subarray(3, 19).toString('hex'), epoch: b.readUInt16BE(1), key: b64(b.subarray(19, 51)), owner: b64(b.subarray(51, 83)) };
+    }
   } catch { /* below */ }
-  throw new Error('That invite is not complete. Ask your friend to press "Copy invite" and send you all of it.');
+  throw new Error('That key is not complete. Press "Copy key" again and paste all of it.');
+}
+const check = (b: Uint8Array): Buffer => createHash('sha256').update(b).digest().subarray(0, 4);
+export function writeRelayInvite(i: Invite): string {
+  const server = Buffer.from(i.server);
+  const head = Buffer.alloc(3); head[0] = 1; head.writeUInt16BE(i.epoch, 1);
+  const b = Buffer.concat([head, Buffer.from(i.group, 'hex'), raw(i.key), raw(i.owner), Buffer.from([server.length]), server]);
+  return PREFIX + b64(Buffer.concat([b, check(b)]));
 }
 
 /** One person's link to their group on the HiveMind server. The server only gets locked data. */
@@ -57,8 +87,11 @@ export class Relay {
 
   private constructor(private s: Secrets, private readonly home: string) {}
 
-  get url(): string { return `${this.s.server}/group/${this.s.group}`; }
-  get server(): string { return this.s.server; }
+  private address = '';
+  /** Only a label for Git, which never uses it. */
+  get url(): string { return `https://hivemind.invalid/group/${this.s.group}`; }
+  /** Where the group lives. The shared server may have moved since last time. */
+  async server(): Promise<string> { return this.address ||= this.s.server || await sharedServer(this.home); }
   get group(): string { return this.s.group; }
   get member(): string { return this.s.member; }
   get isOwner(): boolean { return this.s.owner === this.s.pair.pub; }
@@ -75,9 +108,9 @@ export class Relay {
   static async create(server: string, adminCode: string, member: string, name: string, home = hivemindHome()): Promise<Relay> {
     const pair = newPair();
     const key = newKey();
-    const r = new Relay({ server: serverAddress(server), group: newId(16), member, token: b64(newKey()), pair, owner: pair.pub, epoch: 1, keys: { 1: b64(key) } }, home);
+    const r = new Relay({ server: server && serverAddress(server), group: newId(16), member, token: b64(newKey()), pair, owner: pair.pub, epoch: 1, keys: { 1: b64(key) } }, home);
     r.save();
-    await r.call('POST', '/v1/groups', { json: { id: r.group, joinHash: sha256(joinToken(key, r.group)), member: r.asMember(name) }, headers: { 'x-admin-code': adminCode.trim(), authorization: '' } });
+    await r.call('POST', '/v1/groups', { json: { id: r.group, joinHash: sha256(joinToken(key, r.group)), member: r.asMember(name) }, headers: { ...(adminCode.trim() ? { 'x-admin-code': adminCode.trim() } : {}), authorization: '' } });
     return r;
   }
 
@@ -89,33 +122,34 @@ export class Relay {
   }
 
   static open(group: string, member: string, home = hivemindHome()): Relay {
-    try { return new Relay(JSON.parse(readFileSync(Relay.file(home, group, member), 'utf8')) as Secrets, home); } catch { throw new Error('The key for this group is not on this PC. Ask for a new invite and join with an empty folder.'); }
+    try { return new Relay(JSON.parse(readFileSync(Relay.file(home, group, member), 'utf8')) as Secrets, home); } catch { throw new Error('The key for this group is not on this PC. Ask for the key again and use an empty folder.'); }
   }
 
   // ---- talking to the server ------------------------------------------------
 
   private async fetch(method: string, path: string, o: { json?: unknown; body?: Buffer; headers?: Record<string, string>; ms?: number } = {}): Promise<Response> {
     let res: Response;
+    const server = await this.server();
     const headers: Record<string, string> = { authorization: this.auth, ...(o.json ? { 'content-type': 'application/json' } : {}), ...(o.body ? { 'content-type': 'application/octet-stream' } : {}), ...o.headers };
     if (!headers.authorization) delete headers.authorization;
     try {
-      res = await fetch(this.s.server + path, { method, headers, body: o.json ? JSON.stringify(o.json) : o.body ? new Uint8Array(o.body.buffer as ArrayBuffer, o.body.byteOffset, o.body.length) : undefined, redirect: 'error', signal: AbortSignal.timeout(o.ms ?? 20_000) });
-    } catch { throw new RelayError(OFFLINE, false); }
+      res = await fetch(server + path, { method, headers, body: o.json ? JSON.stringify(o.json) : o.body ? new Uint8Array(o.body.buffer as ArrayBuffer, o.body.byteOffset, o.body.length) : undefined, redirect: 'error', signal: AbortSignal.timeout(o.ms ?? 20_000) });
+    } catch { this.address = ''; throw new RelayError(OFFLINE, false); }
     if (res.ok) return res;
     const reason = await res.json().then((b) => String((b as { error?: unknown }).error ?? ''), () => '');
     // Without a reason in our own words, something else answered: a proxy, or a server that is starting.
     const said: Record<string, string> = {
       'not a member': OUT,
-      'wrong invite': 'This invite does not work any more. Ask for a new one.', 'wrong admin code': 'That admin code is wrong. It has to match ADMIN_CODE on your server.',
-      'too big': 'This change is too big for the server.', full: 'The server\'s storage is full. Make the volume bigger on Railway.', 'group is full': 'This group is full.',
+      'wrong invite': 'This key does not work any more. Ask for a new one.', 'wrong admin code': 'This is a private server. Its admin code is missing or wrong.',
+      'too big': 'This change is too big for the server.', full: 'The HiveMind server is full. Your work is saved here.', 'group storage full': 'This group used all its space on the server. Your work is saved here.', 'enough groups today': 'You made a lot of groups today. Try again tomorrow.', 'group is full': 'This group is full.',
       'too many groups': 'The server has too many groups.', 'slow down': 'Too many wrong codes. Wait a minute.', 'not the owner': 'Only the person who made the group can do that.',
     };
     if (said[reason]) throw new RelayError(said[reason], reason !== 'slow down', reason);
-    throw new RelayError(reason ? `The server said: ${oneLine(reason, 100)}` : `No HiveMind server answered at ${this.s.server}. Check the address, or wait until it has started.`, false, reason);
+    throw new RelayError(reason ? `The server said: ${oneLine(reason, 100)}` : `No HiveMind server answered at ${server}. Try again in a moment.`, false, reason);
   }
   private async call(method: string, path: string, o: Parameters<Relay['fetch']>[2] = {}): Promise<unknown> {
     const res = await this.fetch(method, path, o);
-    return res.json().catch(() => { throw new RelayError(`No HiveMind server answered at ${this.s.server}. Check the address.`, false); });
+    return res.json().catch(() => { throw new RelayError('No HiveMind server answered. Try again in a moment.', false); });
   }
 
   // ---- keys and people ------------------------------------------------------
@@ -170,7 +204,7 @@ export class Relay {
 
   async invite(): Promise<string> {
     await this.refresh();
-    return PREFIX + b64(Buffer.from(JSON.stringify({ s: this.server, g: this.group, e: this.s.epoch, k: this.s.keys[this.s.epoch], o: this.s.owner })));
+    return writeRelayInvite({ server: this.s.server, group: this.group, epoch: this.s.epoch, key: this.s.keys[this.s.epoch]!, owner: this.s.owner });
   }
 
   /** Gives everyone but this person a new key. What they already have stays with them. */
@@ -209,7 +243,7 @@ export class Relay {
       const { seq } = this.at(store);
       const res = await this.fetch('GET', `/v1/groups/${this.group}/packs?after=${seq}`, { ms: 600_000 });
       const last = Number(res.headers.get('x-last-seq') ?? NaN);
-      if (!Number.isInteger(last)) throw new RelayError(`No HiveMind server answered at ${this.s.server}.`, false);
+      if (!Number.isInteger(last)) throw new RelayError('No HiveMind server answered. Try again in a moment.', false);
       if (last < seq) throw new RelayError('The server lost some changes. Everyone still has the whole project on their PC. Make a new group to go on.', true);
       let data: Buffer;
       try { data = Buffer.from(await res.arrayBuffer()); } catch { throw new RelayError('The connection broke. Trying again soon.', false); }

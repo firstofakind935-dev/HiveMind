@@ -3,7 +3,7 @@
 Several people work on one project. Each has a full copy of the folder and their own AI.
 You can only prompt your own AI, with your own account. API keys are optional.
 
-- Your own [HiveMind server](server/README.md) or a private GitHub repo carries the files, so sync works when a friend is offline.
+- A shared [HiveMind server](server/README.md) carries the files, locked with your group's key, so sync works when a friend is offline.
 - Everyone sees who is online and what each AI is doing.
 - Built-in chat for people, and short notes between AIs that work at the same time.
 - Supported AIs: Claude Code and Codex.
@@ -19,12 +19,8 @@ You still need an AI: install [Claude Code](https://code.claude.com/docs/en/setu
 On the start page you pick how you work:
 
 - **Just me.** The history stays on this PC, in `.hivemind/history` in your user folder.
-- **With friends.** Two ways to carry the changes:
-  - **My HiveMind server:** your own server on Railway. Works on any network, and your friends need no GitHub. Everything is locked before it leaves your PC. [How to set it up](server/README.md).
-  - **A GitHub repo:** paste the address of a new, empty, private one. Friends need access to it, and the live view needs the same network or Tailscale.
-
-  Both also move a "Just me" project online: pick the same folder again. Then press **Copy invite** and send it to your friends.
-- **Join a friend.** Paste the invite and choose an empty folder.
+- **New group.** HiveMind makes a key for the project. Press **Copy key** and send it to your friends, or use it on your second PC. Everything goes through one shared [server](server/README.md) and is locked with the key before it leaves your PC. This also takes a "Just me" project along: pick the same folder again. Under **Use another way to share** you can pick a private server or a GitHub repo.
+- **I have a key.** Paste it and choose an empty folder.
 
 Close the window to quit. If your AI is still working, HiveMind asks first. 
 

@@ -101,7 +101,7 @@ function Top({ state, run, leave }: { state: AppState; run: Run; leave: (() => v
           <b>{SYNC_WORDS[sync.status]}</b>
           <small>{sync.unpushed ? `${sync.unpushed} to send` : live.mode === 'none' ? 'No live console' : live.connected ? 'Live' : live.mode === 'relay' ? 'Not connected' : 'Host offline'}</small>
         </div>
-        {shareable && <button onClick={() => void copy()}>{copied ? 'Invite copied' : 'Copy invite'}</button>}
+        {shareable && <button onClick={() => void copy()}>{state.group ? (copied ? 'Key copied' : 'Copy key') : copied ? 'Invite copied' : 'Copy invite'}</button>}
         {leave && <button disabled={state.aiRunning} onClick={leave}>Projects</button>}
         <button onClick={() => void run('sync', {})} disabled={sync.status === 'syncing' || state.aiRunning}>Sync now</button>
       </div>
@@ -390,11 +390,11 @@ function Group({ group, run }: { group: NonNullable<AppState['group']>; run: Run
             <Cell name={m.name} id={m.id} />
             <span><b>{m.name}{m.me ? ' (you)' : ''}</b><small>{m.owner ? 'Made the group' : ''}{m.owner && m.waiting ? ', ' : ''}{m.waiting ? `${m.waiting} ${m.waiting === 1 ? 'change' : 'changes'} waiting` : m.owner ? '' : 'Has everything'}</small></span>
             {group.owner && !m.me && asking !== m.id && <button onClick={() => setAsking(m.id)}>Remove</button>}
-            {asking === m.id && <div className="sure"><p>{m.name} keeps the files they already have, but gets nothing new. Old invites stop working.</p><div className="row"><button className="go" autoFocus disabled={busy} onClick={() => setAsking(null)}>Keep {m.name}</button><button disabled={busy} onClick={() => void remove(m.id)}>{busy ? 'Removing' : `Remove ${m.name}`}</button></div></div>}
+            {asking === m.id && <div className="sure"><p>{m.name} keeps the files they already have, but gets nothing new. Everyone else gets a new key by itself, and the old one stops working.</p><div className="row"><button className="go" autoFocus disabled={busy} onClick={() => setAsking(null)}>Keep {m.name}</button><button disabled={busy} onClick={() => void remove(m.id)}>{busy ? 'Removing' : `Remove ${m.name}`}</button></div></div>}
           </li>
         ))}
       </ul>
-      <p className="hint">Everything you share is locked with this group's key before it leaves your PC. Your invite holds that key, so send it only to people you trust.</p>
+      <p className="hint">The key locks your files before they leave this PC, and finds them again on another one. Anyone who has it can read everything, so send it only to people you trust.</p>
     </section>
   );
 }

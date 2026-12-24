@@ -6,9 +6,15 @@ const need = (name: string, why: string): string => {
   if (!v) { console.error(`${name} is missing. ${why}`); process.exit(1); }
   return v;
 };
-const adminCode = need('ADMIN_CODE', 'It is the code you need to start a group. Use a long random one.');
-if (adminCode.length < 20) { console.error('ADMIN_CODE is too short. Use at least 20 characters.'); process.exit(1); }
+const adminCode = process.env.ADMIN_CODE || undefined;
+if (adminCode && adminCode.length < 20) { console.error('ADMIN_CODE is too short. Use at least 20 characters.'); process.exit(1); }
 const dir = process.env.DATA_DIR ?? need('RAILWAY_VOLUME_MOUNT_PATH', 'Add a volume to this service.');
+const megabytes = (name: string): number | undefined => {
+  if (!process.env[name]) return undefined;
+  const n = Number(process.env[name]);
+  if (!(n > 0)) { console.error(`${name} has to be a number.`); process.exit(1); }
+  return n * 1024 * 1024;
+};
 const pool = new pg.Pool({ connectionString: need('DATABASE_URL', 'Add a Postgres database and point this at it.'), max: 10 });
 pool.on('error', (e) => console.error('Database:', e.message));
 
@@ -25,7 +31,7 @@ const db: Db = {
   },
 };
 
-const server = new HiveServer({ db, dir, adminCode });
+const server = new HiveServer({ db, dir, adminCode, maxGroupBytes: megabytes('MAX_GROUP_MB'), maxTotalBytes: megabytes('MAX_TOTAL_MB') });
 const port = await server.listen(Number(process.env.PORT ?? 8080), process.env.HOST);
 console.log(`HiveMind server is ready on port ${port}`);
 for (const s of ['SIGTERM', 'SIGINT'] as const) process.on(s, () => void server.close().then(() => pool.end()).then(() => process.exit(0)));
