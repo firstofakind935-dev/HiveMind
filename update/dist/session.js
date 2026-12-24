@@ -73,8 +73,8 @@ export async function openSession(start, adapters) {
     return { app, engine, notes, close: async () => { await app.close(); await hub?.close(); } };
 }
 function relaySession(engine, relay, adapters) {
-    const app = new HiveApp({ engine, adapters, live: { mode: 'relay', client: new RelayLive(relay), relay, address: relay.server } });
-    return { app, engine, notes: [`\nConnected through ${relay.server}`], close: () => app.close() };
+    const app = new HiveApp({ engine, adapters, live: { mode: 'relay', client: new RelayLive(relay), relay, address: 'HiveMind server' } });
+    return { app, engine, notes: ['\nConnected through the HiveMind server'], close: () => app.close() };
 }
 /** Reads which group a folder belongs to, without opening it. */
 export function savedRelay(folder) {

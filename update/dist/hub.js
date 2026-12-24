@@ -20,7 +20,12 @@ export const MAX_CHAT = 4000;
 const NOTES_PER_MINUTE = 20;
 const KINDS = ['prompt', 'text', 'tool', 'status', 'error', 'note'];
 const STATUSES = ['idle', 'syncing', 'offline', 'approval', 'conflict', 'blocked', 'error'];
-export const newJoinCode = () => randomBytes(20).toString('base64url');
+/** Never starts with "-", or a terminal would take it for an option. */
+export const newJoinCode = () => { for (;;) {
+    const code = randomBytes(20).toString('base64url');
+    if (!code.startsWith('-'))
+        return code;
+} };
 export const proof = (code, side, mine, theirs) => createHmac('sha256', code).update(`hivemind:${LIVE_VERSION}:${side}:${mine}:${theirs}`).digest('hex');
 export const sameText = (a, b) => {
     const [x, y] = [Buffer.from(a), Buffer.from(b)];

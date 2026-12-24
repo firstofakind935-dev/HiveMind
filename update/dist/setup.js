@@ -43,8 +43,8 @@ export function readInvite(text) {
     const words = [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
     const after = (flag) => words[words.indexOf(flag) + 1] ?? '';
     const [address, code, repo] = words.includes('join') && words.includes('--code') && words.includes('--repo') ? [after('join'), after('--code'), after('--repo')] : ['', '', ''];
-    if (!address || !code || !repo || [address, code, repo].some((w) => /^[-<]/.test(w)))
-        throw new Error('That invite is not complete. Ask the host to press "Copy invite" and send you all of it.');
+    if (!address || !code || !repo || [address, code, repo].some((w) => /^(<|--(code|repo|folder|name)$)/.test(w)) || [address, repo].some((w) => w.startsWith('-')))
+        throw new Error('That key is not complete. Press "Copy key" in the project and paste all of it here.');
     checkRepoUrl(repo);
     return { address, code, repo };
 }
@@ -207,13 +207,10 @@ export class Setup extends EventEmitter {
         let server = '';
         let adminCode = '';
         if (p.mode === 'share' && via === 'server') {
-            if (!String(p.server ?? '').trim())
-                throw new Error('Paste the address of your HiveMind server first.');
-            server = serverAddress(String(p.server));
+            // Without an address it is the server everybody shares.
+            server = String(p.server ?? '').trim() && serverAddress(String(p.server));
             const saved = this.server();
-            adminCode = String(p.adminCode ?? '').trim() || (saved?.address === server ? saved.adminCode : '');
-            if (!adminCode)
-                throw new Error('Type the admin code of your server. It is ADMIN_CODE on Railway.');
+            adminCode = server ? String(p.adminCode ?? '').trim() || (saved?.address === server ? saved.adminCode : '') : '';
         }
         else if (p.mode === 'share') {
             if (!repo)
@@ -276,7 +273,7 @@ export class Setup extends EventEmitter {
             return { as: 'open', folder, name, home: this.home };
         if (plan.mode === 'join') {
             if (readdirSync(folder).length)
-                throw new Error('Pick an empty folder to join. You can make a new one in the folder window.');
+                throw new Error('Pick an empty folder. You can make a new one in the folder window.');
             if (isRelayInvite(plan.invite ?? '')) {
                 const invite = readRelayInvite(plan.invite);
                 return async () => ({ as: 'relay', role: 'join', folder, name, relay: await Relay.join(invite, newId(8), name, this.home) });
@@ -289,7 +286,8 @@ export class Setup extends EventEmitter {
                 throw new Error(`This folder already uses another repo: ${scrub(origin)}`);
             return async () => {
                 const relay = await Relay.create(plan.server, plan.adminCode, known?.userId ?? newId(8), name, this.home);
-                this.saveServer(plan.server, plan.adminCode);
+                if (plan.server)
+                    this.saveServer(plan.server, plan.adminCode);
                 // The history on this PC stays as a copy. Everything goes to the group with the first sync.
                 if (origin)
                     await this.pointTo(git, relay.url);

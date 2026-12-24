@@ -21,10 +21,26 @@ export class RelayLive extends EventEmitter {
         super();
         this.relay = relay;
     }
-    start() {
+    start() { void this.connect(); }
+    async connect() {
         if (this.closed)
             return;
-        const socket = new WebSocket(`${this.relay.server.replace(/^http/, 'ws')}/v1/groups/${this.relay.group}/live`, { handshakeTimeout: 10_000, maxPayload: 64 * 1024 * 1024, perMessageDeflate: false, headers: { authorization: this.relay.auth } });
+        let server;
+        try {
+            server = await this.relay.server();
+        }
+        catch (e) {
+            this.message = e instanceof Error ? e.message : OFFLINE;
+            if (!this.closed) {
+                this.timer = setTimeout(() => this.start(), this.wait);
+                this.wait = Math.min(this.wait * 2, 30_000);
+            }
+            this.emit('change');
+            return;
+        }
+        if (this.closed)
+            return;
+        const socket = new WebSocket(`${server.replace(/^http/, 'ws')}/v1/groups/${this.relay.group}/live`, { handshakeTimeout: 10_000, maxPayload: 64 * 1024 * 1024, perMessageDeflate: false, headers: { authorization: this.relay.auth } });
         this.socket = socket;
         let quiet;
         let out = false;
