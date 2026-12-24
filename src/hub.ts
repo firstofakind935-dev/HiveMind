@@ -25,7 +25,8 @@ const NOTES_PER_MINUTE = 20;
 const KINDS: ConsoleKind[] = ['prompt', 'text', 'tool', 'status', 'error', 'note'];
 const STATUSES: SyncStatus[] = ['idle', 'syncing', 'offline', 'approval', 'conflict', 'blocked', 'error'];
 
-export const newJoinCode = (): string => randomBytes(20).toString('base64url');
+/** Never starts with "-", or a terminal would take it for an option. */
+export const newJoinCode = (): string => { for (;;) { const code = randomBytes(20).toString('base64url'); if (!code.startsWith('-')) return code; } };
 export const proof = (code: string, side: 'client' | 'server', mine: string, theirs: string): string =>
   createHmac('sha256', code).update(`hivemind:${LIVE_VERSION}:${side}:${mine}:${theirs}`).digest('hex');
 export const sameText = (a: string, b: string): boolean => {

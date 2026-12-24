@@ -44,7 +44,7 @@ export function readInvite(text: string): { address: string; code: string; repo:
   const words = [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]!);
   const after = (flag: string): string => words[words.indexOf(flag) + 1] ?? '';
   const [address, code, repo] = words.includes('join') && words.includes('--code') && words.includes('--repo') ? [after('join'), after('--code'), after('--repo')] : ['', '', ''];
-  if (!address || !code || !repo || [address, code, repo].some((w) => /^[-<]/.test(w))) throw new Error('That key is not complete. Press "Copy key" in the project and paste all of it here.');
+  if (!address || !code || !repo || [address, code, repo].some((w) => /^(<|--(code|repo|folder|name)$)/.test(w)) || [address, repo].some((w) => w.startsWith('-'))) throw new Error('That key is not complete. Press "Copy key" in the project and paste all of it here.');
   checkRepoUrl(repo);
   return { address, code, repo };
 }

@@ -98,6 +98,9 @@ describe('start page', () => {
   });
 
   it('reads invites and rejects broken ones', () => {
+    // Codes from older versions may start with a dash.
+    expect(readInvite('hivemind join 10.0.0.1:4747 --code -abc --repo https://github.com/a/b.git').code).toBe('-abc');
+    expect(() => readInvite('hivemind join 10.0.0.1:4747 --code --repo https://github.com/a/b.git')).toThrow();
     expect(readInvite(' hivemind join 100.64.0.5:4747 --code abc --repo "C:/my repo.git" --folder <new folder> --name <name>\n')).toEqual({ address: '100.64.0.5:4747', code: 'abc', repo: 'C:/my repo.git' });
     for (const bad of ['', 'hello', 'hivemind join --code a --repo b', 'hivemind join x:1 --code a --repo <repo>', 'hivemind join x:1 --code a --repo --upload-pack=calc', 'hivemind join x:1 --code a --repo ext::sh']) expect(() => readInvite(bad), bad).toThrow();
     expect([isTailscale('100.64.0.1'), isTailscale('100.127.1.1'), isTailscale('100.128.0.1'), isTailscale('192.168.1.2')]).toEqual([true, true, false, false]);
