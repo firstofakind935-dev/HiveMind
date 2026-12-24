@@ -1,0 +1,144 @@
+import { relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PRIVATE_READ_GLOBS } from '../policy.js';
+import { isInside, oneLine } from '../util.js';
+import { ask, stream } from './child.js';
+/**
+ * Flags checked against `claude --help` 2.1.357 and a real run:
+ * --restricted      no shell or web fetch, ignores settings files, file tools stay in the folder
+ * --tools           only these tools exist
+ * --permission-mode acceptEdits, with nobody to answer prompts: anything beyond an edit is denied
+ */
+const TEAM = fileURLToPath(new URL('../mcp-team.js', import.meta.url));
+let canSwitch = false;
+export const claudeArgs = ({ session, teamFile, budgetUsd, switchAccount, model, effort, team = TEAM } = {}) => [
+    '-p', '--output-format', 'stream-json', '--verbose',
+    '--restricted', '--strict-mcp-config', '--no-chrome',
+    '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
+    '--tools', 'Read,Edit,Write,Glob,Grep',
+    '--settings', JSON.stringify({ permissions: { deny: [...PRIVATE_READ_GLOBS.map((g) => `Read(${g})`), 'Edit(/CHANGES.md)', 'Edit(/.hivemind/**)'] },
+        // After each tool call, hand over notes that teammates' AIs sent meanwhile. Runs without a shell.
+        ...(teamFile ? { hooks: { PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: process.execPath, args: [team, teamFile, '--hook'], timeout: 10 }] }] } } : {}) }),
+    ...(teamFile ? ['--mcp-config', JSON.stringify({ mcpServers: { hivemind_team: { command: process.execPath, args: [team, teamFile] } } }),
+        '--allowedTools', 'mcp__hivemind_team__see_team,mcp__hivemind_team__send_note'] : []),
+    ...(model ? ['--model', model] : []),
+    ...(effort ? ['--effort', effort] : []),
+    ...(budgetUsd ? ['--max-budget-usd', String(budgetUsd)] : []),
+    ...(session ? ['--resume', session, ...(switchAccount ? ['--allow-account-switch'] : [])] : []),
+];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Names Claude Code always points at the newest model of each kind. */
+const MODELS = ['Fable', 'Opus', 'Sonnet', 'Haiku'].map((label) => ({ id: label.toLowerCase(), label, efforts: EFFORTS }));
+const WINDOWS = { five_hour: '5 hours', seven_day: 'Week' };
+const windowName = (id) => WINDOWS[id] ?? oneLine(id.replace(/^seven_day_/, 'week_').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()), 40);
+/** Reads the limits Claude Code reports in each run on an account. */
+export function readLimits(info) {
+    const o = (info && typeof info === 'object' ? info : {});
+    const date = (s) => (typeof s === 'number' && s > 0 && s < 1e11 ? new Date(s * 1000).toISOString() : null);
+    const limits = [];
+    for (const [id, w] of Object.entries((o.unifiedWindows ?? {}))) {
+        if (typeof w?.utilization === 'number')
+            limits.push({ label: windowName(id), usedPercent: Math.round(w.utilization * 100), resetsAt: date(w.resetsAt) });
+    }
+    if (o.status === 'rejected' && typeof o.rateLimitType === 'string') {
+        const label = windowName(o.rateLimitType);
+        const hit = limits.find((l) => l.label === label);
+        if (hit)
+            hit.usedPercent = Math.max(100, hit.usedPercent);
+        else
+            limits.push({ label, usedPercent: 100, resetsAt: date(o.resetsAt) });
+    }
+    return limits;
+}
+const UUID = /^[0-9a-f-]{36}$/i;
+export const claude = {
+    id: 'claude',
+    label: 'Claude Code',
+    async check(folder, withKey) {
+        const help = await ask('claude', ['--help'], folder);
+        if (!help)
+            return { ready: false, message: 'Claude Code is not installed. See https://code.claude.com/docs/en/setup' };
+        if (!['--restricted', '--permission-prompts'].every((f) => help.out.includes(f)))
+            return { ready: false, message: 'Your Claude Code is too old. Run "claude update", then check again.' };
+        canSwitch = help.out.includes('--allow-account-switch');
+        if (withKey)
+            return { ready: true, message: '' };
+        const status = await ask('claude', ['auth', 'status'], folder);
+        let info = {};
+        try {
+            info = JSON.parse(status?.out ?? '');
+        }
+        catch { /* treated as logged out */ }
+        if (info.loggedIn !== true)
+            return { ready: false, message: 'Claude Code is logged out. Run "claude auth login" in a terminal, then check again.' };
+        if (/api.?key/i.test(String(info.authMethod)))
+            return { ready: false, message: 'Claude Code is logged in with an API key. Run "claude auth login" and pick your subscription, or choose API key in Settings.' };
+        return { ready: true, message: '' };
+    },
+    models: () => Promise.resolve(MODELS),
+    // Claude Code only reports limits along with an answer, so this asks its smallest model for one word.
+    usageIsFree: false,
+    async usage(folder, signal) {
+        let limits = [];
+        let error = '';
+        const done = await stream('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--restricted', '--strict-mcp-config', '--no-chrome',
+            '--tools', '', '--no-session-persistence', '--model', 'haiku', '--effort', 'low', '--system-prompt', 'Reply with the word ok.'], folder, 'ok', signal, (o) => {
+            if (o.type === 'rate_limit_event') {
+                const l = readLimits(o.rate_limit_info);
+                if (l.length)
+                    limits = l;
+            }
+            else if (o.type === 'result' && o.is_error === true)
+                error = String(o.result ?? '');
+        });
+        if (!limits.length)
+            throw new Error(signal.aborted ? 'Claude took too long. Try again.' : oneLine(error || done.err, 300) || 'Claude did not report any limits.');
+        return limits;
+    },
+    async run({ folder, prompt, session, signal, onEvent, apiKey, budgetUsd, teamFile, model, effort }) {
+        let summary = '';
+        let error = null;
+        let ok = false;
+        let limitHit = false;
+        let totalUsd;
+        let limits;
+        let id = session && UUID.test(session) ? session : null;
+        const done = await stream('claude', claudeArgs({ session: id, teamFile, budgetUsd: apiKey ? budgetUsd : null, switchAccount: canSwitch, model, effort }), folder, prompt, signal, (o) => {
+            if (o.type === 'system' && o.subtype === 'init' && typeof o.session_id === 'string')
+                id = o.session_id;
+            else if (o.type === 'rate_limit_event') {
+                limitHit = o.rate_limit_info?.status === 'rejected';
+                const seen = readLimits(o.rate_limit_info);
+                if (seen.length)
+                    limits = seen;
+            }
+            else if (o.type === 'assistant' && !o.parent_tool_use_id) {
+                const content = o.message?.content;
+                for (const block of Array.isArray(content) ? content : []) {
+                    if (block.type === 'text' && typeof block.text === 'string')
+                        onEvent('text', block.text);
+                    else if (block.type === 'tool_use')
+                        onEvent('tool', describeTool(folder, String(block.name), block.input));
+                }
+            }
+            else if (o.type === 'result') {
+                ok = o.is_error !== true && o.subtype === 'success';
+                if (typeof o.result === 'string')
+                    summary = o.result;
+                if (typeof o.total_cost_usd === 'number')
+                    totalUsd = o.total_cost_usd;
+                if (!ok)
+                    error = summary || (Array.isArray(o.errors) ? o.errors.join('; ') : '') || (o.subtype === 'error_max_budget_usd' ? `Stopped at your limit of $${budgetUsd} for one run.` : `Claude stopped: ${String(o.subtype)}`);
+            }
+        }, apiKey ? { ANTHROPIC_API_KEY: apiKey } : {});
+        const lostSession = !!session && !ok && /no conversation found/i.test(`${error ?? ''} ${done.err}`);
+        if (!ok && !error)
+            error = oneLine(done.err, 500) || `Claude Code ended with code ${done.code}`;
+        return { ok, summary, session: id, error, lostSession, limitHit: !ok && !apiKey && limitHit, totalUsd, limits: apiKey ? undefined : limits };
+    },
+};
+export function describeTool(folder, name, input = {}) {
+    const target = [input.file_path, input.path, input.pattern].find((v) => typeof v === 'string') ?? '';
+    const shown = target && isInside(folder, target) ? relative(folder, target).replace(/\\/g, '/') || '.' : target;
+    return oneLine(`${name.replace('mcp__hivemind_team__', '')} ${shown}`, 300);
+}

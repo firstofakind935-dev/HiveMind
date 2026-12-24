@@ -1,0 +1,7 @@
+{
+  "name": "hivemind",
+  "private": true,
+  "type": "module",
+  "version": "0.3.0",
+  "base": 1
+}
