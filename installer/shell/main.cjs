@@ -1,6 +1,6 @@
 // The desktop window. The engine (dist/cli.js) runs hidden behind it with its own Node.js, and they talk
 // in JSON lines over stdin and stdout. When this program ends, the engine's stdin closes and it quits too.
-const { app, BrowserWindow, Menu, dialog, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, dialog, screen, shell, session } = require('electron');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { join } = require('node:path');
@@ -60,8 +60,9 @@ const tell = (o) => { if (engine?.stdin.writable) engine.stdin.write(JSON.string
 
 function open(url) {
   origin = new URL(url).origin;
+  const room = screen.getPrimaryDisplay().workAreaSize;
   win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 420, minHeight: 520, show: false, title: 'HiveMind', backgroundColor: '#e4e2ef',
+    width: Math.min(1280, room.width), height: Math.min(820, room.height), minWidth: 420, minHeight: 520, show: false, title: 'HiveMind', backgroundColor: '#e4e2ef',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
   });
   win.once('ready-to-show', () => win.show());

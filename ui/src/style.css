@@ -154,7 +154,7 @@ input:not([type=checkbox], [type=radio]) { flex: 1; min-width: 90px; min-height:
 .setup { min-height: 100dvh; display: flex; flex-direction: column; }
 .setup > header { display: flex; align-items: center; gap: 10px; padding: 16px 28px; font-size: 19px; }
 .setup > header button { margin-left: auto; font-size: 15px; }
-.setup main { grid-template-columns: minmax(0, 460px) minmax(0, 560px); gap: 32px 72px; justify-content: center; align-items: center; padding: 12px 28px 56px; }
+.setup main { grid-template-columns: minmax(0, 460px) minmax(0, 560px); gap: 32px clamp(32px, 6vw, 72px); justify-content: center; align-items: center; padding: 12px 28px 56px; }
 .setup h1 { font-size: clamp(32px, 4.4vw, 50px); line-height: 1.04; font-weight: 780; letter-spacing: -.03em; text-wrap: balance; }
 .setup a { color: inherit; }
 .ways { display: grid; gap: 16px; }
@@ -176,14 +176,15 @@ input:not([type=checkbox], [type=radio]) { flex: 1; min-width: 90px; min-height:
 .check { background: var(--sheet); border-radius: 14px; padding: 18px 20px; display: grid; gap: 12px; }
 .check h2 { font-size: 20px; }
 .check code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
-.comb { --w: min(29vw, 172px); display: grid; justify-items: center; padding-bottom: calc(var(--w) * .29); }
+.hive { container-type: inline-size; min-width: 0; }
+.comb { --w: min((100cqw - 16px) / 3, 172px); display: grid; justify-items: center; padding-bottom: calc(var(--w) * .29); }
 .comb > div { display: flex; gap: 8px; height: calc(var(--w) * .87 + 8px); }
 .hex { flex: none; width: var(--w); height: calc(var(--w) * 1.155); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); border: 0; border-radius: 0; padding: 0 12px; display: grid; place-items: center; background: var(--sheet); white-space: normal; text-align: center; font-weight: 650; line-height: 1.2; }
 .hex span { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
 .hex small { display: block; font-weight: 400; margin-top: 4px; }
 button.hex:hover:not(:disabled), button.hex:focus-visible { background: var(--ink); color: var(--field); outline: 0; }
 button.hex:hover:not(:disabled) small, button.hex:focus-visible small { color: inherit; }
-.hex.pick { background: var(--honey); color: #2b2140; font-size: 21px; font-weight: 750; }
+.hex.pick { background: var(--honey); color: #2b2140; font-size: clamp(16px, calc(var(--w) * .122), 21px); font-weight: 750; }
 .hex.pick:disabled { opacity: 1; }
 .hex.pick.busy { background: linear-gradient(var(--honey), var(--honey)) no-repeat bottom / 100% 0, var(--sheet); color: var(--ink); animation: pour 1.8s ease-in-out infinite alternate; }
 @keyframes pour { to { background-size: 100% 100%, auto; color: #2b2140; } }
