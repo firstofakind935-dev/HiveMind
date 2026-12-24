@@ -6,6 +6,7 @@ import type { Approval, ChangeRecord, ConflictFile, SyncInfo, SyncStatus } from 
 import { Git, GitError } from './git.js';
 import { blockedReason, foldPath, isProtected, MAX_FILE_BYTES, RECORD_DIR } from './policy.js';
 import { buildChangesFile, newRecord, readRecords, recordPath, writeRecord } from './records.js';
+import { RelayError, type Relay } from './relay.js';
 import { AI_NOTE, INSTRUCTIONS, scaffold } from './scaffold.js';
 import { StateStore } from './state.js';
 import { errorText, oneLine, showHidden } from './util.js';
@@ -16,7 +17,7 @@ const SHOW_LIMIT = 200_000;
 
 interface TreeEntry { mode: string; blob: string; path: string }
 
-export interface SyncOptions { folder: string; name: string; repo?: string; role: 'host' | 'join' | 'open' }
+export interface SyncOptions { folder: string; name: string; repo?: string; role: 'host' | 'join' | 'open'; /** Sends through a HiveMind server in place of a Git repo. */ relay?: Relay }
 
 export function checkRepoUrl(url: string): void {
   if (url.startsWith('-') || url.includes('::') || /[\u0000-\u0020]/.test(url.replace(/ /g, 'x'))) throw new Error('That repo address is not valid.');
@@ -38,7 +39,7 @@ export class SyncEngine extends EventEmitter {
   private queue: Promise<unknown> = Promise.resolve();
   private checkedTree: string | null = null;
 
-  private constructor(readonly git: Git, readonly store: StateStore) { super(); }
+  private constructor(readonly git: Git, readonly store: StateStore, private readonly relay: Relay | null = null) { super(); }
 
   get folder(): string { return this.git.folder; }
   private get branch(): string { return this.store.data.branch; }
@@ -47,12 +48,13 @@ export class SyncEngine extends EventEmitter {
   // ---- setup ----------------------------------------------------------------
 
   static async open(options: SyncOptions): Promise<SyncEngine> {
-    const { role, repo } = options;
+    const { role, relay } = options;
+    const repo = relay?.url ?? options.repo;
     const wanted = resolve(options.folder);
     if (role === 'open' && !existsSync(join(wanted, '.git'))) throw new Error('This folder is not set up yet. Use "hivemind host" or "hivemind join" first.');
     if (role !== 'open') {
       if (!repo) throw new Error('--repo is needed.');
-      checkRepoUrl(repo);
+      if (!relay) checkRepoUrl(repo);
       mkdirSync(wanted, { recursive: true });
     }
     const folder = realpathSync(wanted);
@@ -72,13 +74,14 @@ export class SyncEngine extends EventEmitter {
     }
     const known = StateStore.exists(gitDir);
     if (role === 'open' && !known) throw new Error('This folder is not set up yet. Use "hivemind host" or "hivemind join" first.');
-    const branch = known ? '' : await pickBranch(git);
-    const store = new StateStore(gitDir, options.name, branch);
+    const branch = known ? '' : relay ? await localBranch(git) ?? 'main' : await pickBranch(git);
+    const store = new StateStore(gitDir, options.name, branch, relay?.member);
+    if (relay && store.data.relay?.group !== relay.group) store.update({ relay: { group: relay.group, member: relay.member, seq: 0, tip: null }, joined: null, hostCode: null });
     const name = oneLine(options.name || store.data.name, 40).replace(/[<>]/g, '');
     if (!name) throw new Error('--name is needed.');
     const email = (await git.run(['config', 'user.email'], { allowFail: true })).stdout.toString('utf8').trim();
     git.identity = { name, email: email || `${store.data.userId}@hivemind.invalid` };
-    const engine = new SyncEngine(git, store);
+    const engine = new SyncEngine(git, store, relay ?? null);
     await engine.prepare(role, name, known);
     return engine;
   }
@@ -95,7 +98,7 @@ export class SyncEngine extends EventEmitter {
       await git.run(['symbolic-ref', 'HEAD', `refs/heads/${this.branch}`]);
       if (role !== 'open') {
         const remote = await this.fetch();
-        if (remote === 'failed') throw new Error(`Can't reach the repo. ${this.info.message}`);
+        if (remote === 'failed') throw new Error(relayless(this.relay, `Can't reach the repo. ${this.info.message}`, this.info.message));
         const hasRemote = await git.sha(this.remoteRef);
         if (!hasRemote && role === 'join') throw new Error('The repo is still empty. The host has to run "hivemind host" first.');
         if (hasRemote && role === 'host' && readdirSync(this.folder).some((f) => f !== '.git')) {
@@ -160,6 +163,11 @@ export class SyncEngine extends EventEmitter {
       if (!head || head === (await this.git.sha(this.remoteRef))) return 'idle';
       const bad = await this.outgoingProblem();
       if (bad) { this.info.message = bad; return 'blocked'; }
+      if (this.relay) {
+        try { if (await this.relay.push(this.git, this.store, this.remoteRef, head) === 'behind') continue; } catch (e) { return this.explainRelay(e); }
+        this.emit('pushed', head);
+        return 'idle';
+      }
       const push = await this.git.run(['push', '--porcelain', 'origin', `${head}:refs/heads/${this.branch}`], { allowFail: true });
       if (push.code === 0) {
         await this.git.run(['update-ref', this.remoteRef, head]);
@@ -185,7 +193,17 @@ export class SyncEngine extends EventEmitter {
     return this.info.status;
   }
 
+  private explainRelay(e: unknown): SyncStatus {
+    if (!(e instanceof RelayError)) throw e;
+    this.info.message = e.message;
+    this.info.status = e.final ? 'error' : 'offline';
+    return this.info.status;
+  }
+
   private async fetch(): Promise<'ok' | 'failed'> {
+    if (this.relay) {
+      try { await this.relay.pull(this.git, this.store, this.remoteRef); return 'ok'; } catch (e) { this.explainRelay(e); return 'failed'; }
+    }
     const r = await this.git.run(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', `+refs/heads/${this.branch}:${this.remoteRef}`], { allowFail: true });
     if (r.code === 0 || /couldn't find remote ref/i.test(r.stderr)) return 'ok';
     this.explain(r.stderr);
@@ -419,7 +437,7 @@ export class SyncEngine extends EventEmitter {
 
   async projectName(): Promise<string> {
     const url = await this.git.text(['remote', 'get-url', 'origin'], { allowFail: true });
-    if (isAbsolute(url)) return oneLine(basename(this.folder), 60); // history on this PC: its name means nothing to the user
+    if (this.relay || isAbsolute(url)) return oneLine(basename(this.folder), 60); // history on this PC: its name means nothing to the user
     return oneLine(normalizeUrl(url).split(/[/:]/).pop() ?? '', 60) || basename(this.folder);
   }
 
@@ -624,9 +642,16 @@ function parseRaw(parts: string[]): TreeEntry[] {
 export const sameRepo = (a: string, b: string): boolean => normalizeUrl(a) === normalizeUrl(b);
 const normalizeUrl = (url: string): string => url.trim().replace(/\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '');
 
-async function pickBranch(git: Git): Promise<string> {
+const relayless = (relay: Relay | null, text: string, own: string): string => (relay ? own : text);
+
+async function localBranch(git: Git): Promise<string | null> {
   const local = await git.text(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFail: true });
-  if (local && (await git.sha('HEAD'))) return local;
+  return local && (await git.sha('HEAD')) ? local : null;
+}
+
+async function pickBranch(git: Git): Promise<string> {
+  const local = await localBranch(git);
+  if (local) return local;
   const remote = await git.run(['ls-remote', '--symref', 'origin', 'HEAD'], { allowFail: true });
   return /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(remote.stdout.toString('utf8'))?.[1] ?? 'main';
 }

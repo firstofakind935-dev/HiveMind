@@ -1,0 +1,13 @@
+{
+  "name": "hivemind-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Passes locked changes between the people of a HiveMind group.",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": { "start": "node main.ts" },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "ws": "^8.23.4"
+  }
+}

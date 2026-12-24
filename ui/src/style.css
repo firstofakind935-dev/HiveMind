@@ -150,12 +150,19 @@ input:not([type=checkbox], [type=radio]) { flex: 1; min-width: 90px; min-height:
 #cap { flex: 0 1 90px; }
 .notice { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; padding: 24px; }
 
+.members { display: grid; gap: 10px; }
+.members li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.members li > span:not(.cell) { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.members small { color: var(--soft); }
+.sure { flex-basis: 100%; display: grid; gap: 8px; background: var(--well); border-radius: 8px; padding: 10px 12px; }
+
 /* Start page: the comb is the loud part, the rest stays quiet. */
 .setup { min-height: 100dvh; display: flex; flex-direction: column; }
 .setup > header { display: flex; align-items: center; gap: 10px; padding: 16px 28px; font-size: 19px; }
 .setup > header button { margin-left: auto; font-size: 15px; }
 .setup main { grid-template-columns: minmax(0, 460px) minmax(0, 560px); gap: 32px clamp(32px, 6vw, 72px); justify-content: center; align-items: center; padding: 12px 28px 56px; }
 .setup main { flex: 1; }
+.setup .via { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 20px; }
 .setup footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px 28px 16px; color: var(--soft); font-size: 14px; }
 .setup h1 { font-size: clamp(32px, 4.4vw, 50px); line-height: 1.04; font-weight: 780; letter-spacing: -.03em; text-wrap: balance; }
 .setup a { color: inherit; }

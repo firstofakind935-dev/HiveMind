@@ -8,6 +8,7 @@ import type { HiveApp } from './app.js';
 import { Git } from './git.js';
 import { hivemindHome } from './keys.js';
 import { pickFolder } from './pick.js';
+import { isRelayInvite, readRelayInvite, Relay, serverAddress } from './relay.js';
 import { lanAddresses, openSession, type Session, type Start } from './session.js';
 import type { SetupCalls, SetupPlan, SetupState } from './shared/types.js';
 import { StateStore } from './state.js';
@@ -85,8 +86,17 @@ export class Setup extends EventEmitter {
       gitMissing: !findCommand('git', '/nowhere'),
       projects: this.saved.projects.map((p) => ({ folder: p.folder, name: basename(p.folder), missing: !existsSync(join(p.folder, '.git')) })),
       addresses: lanAddresses().map((ip) => ({ ip, tailscale: isTailscale(ip) })).sort((a, b) => Number(b.tailscale) - Number(a.tailscale)),
+      server: this.server()?.address ?? null,
       update: this.options.updater?.state() ?? null,
     };
+  }
+  /** Kept apart from the project list, and readable only by this user. */
+  private server(): { address: string; adminCode: string } | null {
+    try { const s = JSON.parse(readFileSync(join(this.home, 'server.json'), 'utf8')) as { address: unknown; adminCode: unknown }; return typeof s.address === 'string' && typeof s.adminCode === 'string' ? { address: s.address, adminCode: s.adminCode } : null; } catch { return null; }
+  }
+  private saveServer(address: string, adminCode: string): void {
+    mkdirSync(this.home, { recursive: true, mode: 0o700 });
+    writeFileSync(join(this.home, 'server.json'), JSON.stringify({ address, adminCode }), { mode: 0o600 });
   }
   private changed(): void { this.emit('setup'); }
   private step(text: string | null): void { this.busy = text; this.changed(); }
@@ -153,12 +163,21 @@ export class Setup extends EventEmitter {
     if (!name) throw new Error('Type your name first.');
     if (name !== this.saved.name) { this.saved.name = name; this.save(); }
     const repo = String(p.repo ?? '').trim();
-    if (p.mode === 'share') {
+    const via = p.via === 'server' ? 'server' as const : 'repo' as const;
+    let server = '';
+    let adminCode = '';
+    if (p.mode === 'share' && via === 'server') {
+      if (!String(p.server ?? '').trim()) throw new Error('Paste the address of your HiveMind server first.');
+      server = serverAddress(String(p.server));
+      const saved = this.server();
+      adminCode = String(p.adminCode ?? '').trim() || (saved?.address === server ? saved.adminCode : '');
+      if (!adminCode) throw new Error('Type the admin code of your server. It is ADMIN_CODE on Railway.');
+    } else if (p.mode === 'share') {
       if (!repo) throw new Error('Paste the address of a new, empty, private GitHub repo first.');
       checkRepoUrl(repo);
     }
-    if (p.mode === 'join') readInvite(String(p.invite ?? ''));
-    return { mode: p.mode, name, repo, invite: String(p.invite ?? ''), bind: typeof p.bind === 'string' ? p.bind : undefined };
+    if (p.mode === 'join') { const text = String(p.invite ?? ''); if (isRelayInvite(text)) readRelayInvite(text); else readInvite(text); }
+    return { mode: p.mode, name, via, server, adminCode, repo, invite: String(p.invite ?? ''), bind: typeof p.bind === 'string' ? p.bind : undefined };
   }
 
   /** From a folder to a running project. Each step can be repeated safely if an earlier try stopped halfway. */
@@ -169,8 +188,8 @@ export class Setup extends EventEmitter {
       const warnings = checkFolder(folder);
       const start = await this.planFor(folder, plan, warnings);
       if (warnings.length && !agreed) { this.ask = { folder, lines: warnings, plan }; return; }
-      this.step(start.as === 'join' ? 'Getting the project' : 'Setting up the project');
-      const ready = typeof start.repo === 'function' ? { ...start, repo: await start.repo() } as Start : start as Start;
+      this.step(plan.mode === 'join' ? 'Getting the project' : 'Setting up the project');
+      const ready = typeof start === 'function' ? await start() : typeof start.repo === 'function' ? { ...start, repo: await start.repo() } as Start : start as Start;
       const session = await openSession(ready, this.options.adapters);
       const bind = ready.as === 'host' && ready.bind !== '127.0.0.1' ? ready.bind ?? null : null;
       this.saved.projects = [{ folder, bind }, ...this.saved.projects.filter((p) => p.folder !== folder)].slice(0, 30);
@@ -185,7 +204,7 @@ export class Setup extends EventEmitter {
     } finally { this.step(null); }
   }
 
-  private async planFor(folder: string, plan: SetupPlan, warnings: string[]): Promise<Omit<Extract<Start, { as: 'host' }>, 'repo'> & { repo: string | (() => Promise<string>) } | Extract<Start, { as: 'join' | 'open' }> & { repo?: string }> {
+  private async planFor(folder: string, plan: SetupPlan, warnings: string[]): Promise<(() => Promise<Start>) | Omit<Extract<Start, { as: 'host' }>, 'repo'> & { repo: string | (() => Promise<string>) } | Extract<Start, { as: 'join' | 'open' }> & { repo?: string }> {
     const git = new Git(folder);
     const hasGit = existsSync(join(folder, '.git'));
     const gitDir = hasGit ? await git.text(['rev-parse', '--absolute-git-dir']) : '';
@@ -193,12 +212,26 @@ export class Setup extends EventEmitter {
     const known = hasGit && StateStore.exists(gitDir) ? new StateStore(gitDir, '', '').data : null;
     const name = plan.name || known?.name || this.saved.name;
 
-    if (known?.joined && plan.mode !== 'share') return { as: 'open', folder, name };
+    if (known?.relay || (known?.joined && plan.mode !== 'share')) return { as: 'open', folder, name, home: this.home };
     if (plan.mode === 'join') {
       if (readdirSync(folder).length) throw new Error('Pick an empty folder to join. You can make a new one in the folder window.');
+      if (isRelayInvite(plan.invite ?? '')) {
+        const invite = readRelayInvite(plan.invite!);
+        return async () => ({ as: 'relay', role: 'join', folder, name, relay: await Relay.join(invite, newId(8), name, this.home) });
+      }
       return { as: 'join', folder, name, ...readInvite(plan.invite ?? '') };
     }
     const mine = origin !== '' && isAbsolute(origin);
+    if (plan.mode === 'share' && plan.via === 'server') {
+      if (origin && !mine) throw new Error(`This folder already uses another repo: ${scrub(origin)}`);
+      return async () => {
+        const relay = await Relay.create(plan.server!, plan.adminCode!, known?.userId ?? newId(8), name, this.home);
+        this.saveServer(plan.server!, plan.adminCode!);
+        // The history on this PC stays as a copy. Everything goes to the group with the first sync.
+        if (origin) await this.pointTo(git, relay.url);
+        return { as: 'relay', role: 'host', folder, name, relay };
+      };
+    }
     if (plan.mode === 'share') {
       const repo = plan.repo!;
       const base = { as: 'host' as const, folder, name, bind: this.pickAddress(plan.bind ?? null) };
@@ -235,9 +268,13 @@ export class Setup extends EventEmitter {
     const seen = await git.run(['ls-remote', '--heads', repo], { allowFail: true });
     if (seen.code !== 0) throw new Error(`Can't reach that repo. Check the address and your Git login. ${oneLine(scrub(seen.stderr), 200)}`);
     if (seen.stdout.toString('utf8').trim()) throw new Error('That repo already has files. Make a new, empty one.');
+    await this.pointTo(git, repo);
+    return repo;
+  }
+
+  private async pointTo(git: Git, repo: string): Promise<void> {
     await git.run(['remote', 'set-url', 'origin', repo]);
     for (const ref of (await git.text(['for-each-ref', '--format=%(refname)', 'refs/remotes/origin'])).split('\n').filter(Boolean)) await git.run(['update-ref', '-d', ref]);
-    return repo;
   }
 
   private async closeSession(): Promise<void> {

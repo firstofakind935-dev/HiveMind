@@ -30,17 +30,19 @@ export interface LocalState {
   inbox: AiNote[];
   hostCode: string | null;
   joined: { address: string; code: string } | null;
+  /** The group on a HiveMind server, and the last change taken from it. The keys are in the user's own folder. */
+  relay: { group: string; member: string; seq: number; tip: string | null } | null;
 }
 
 export class StateStore {
   readonly dir: string;
   data: LocalState;
-  constructor(gitDir: string, name: string, branch: string) {
+  constructor(gitDir: string, name: string, branch: string, userId = newId(8)) {
     this.dir = join(gitDir, 'hivemind');
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const fresh: LocalState = {
-      userId: newId(8), name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
-      sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null,
+      userId, name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
+      sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null, relay: null,
     };
     let saved: Partial<LocalState> = {};
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<LocalState>; } catch { /* first run */ }

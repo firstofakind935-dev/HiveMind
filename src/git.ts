@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { findCommand, scrub, type Command } from './util.js';
 
 export interface GitResult { code: number; stdout: Buffer; stderr: string }
-export interface GitOptions { input?: string; allowFail?: boolean; timeoutMs?: number; env?: Record<string, string> }
+export interface GitOptions { input?: string | Uint8Array; allowFail?: boolean; timeoutMs?: number; env?: Record<string, string> }
 
 export class GitError extends Error {}
 

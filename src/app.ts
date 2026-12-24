@@ -8,6 +8,8 @@ import { sharedEfforts } from './shared/types.js';
 import { MAX_CHAT } from './hub.js';
 import { hideKeys, KeyStore } from './keys.js';
 import { LiveClient } from './live.js';
+import type { RelayLive } from './relay-live.js';
+import type { Relay } from './relay.js';
 import { buildPrompt } from './prompt.js';
 import type { SyncEngine } from './sync.js';
 import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
@@ -16,7 +18,8 @@ import { errorText, newId, oneLine, plainText } from './util.js';
 export interface AppOptions {
   engine: SyncEngine;
   adapters: AiAdapter[];
-  live?: { mode: 'host' | 'guest'; url: string; address: string; code: string; joinCode: string | null; repo?: string };
+  live?: { mode: 'host' | 'guest'; url: string; address: string; code: string; joinCode: string | null; repo?: string }
+    | { mode: 'relay'; client: RelayLive; relay: Relay; address: string };
   quietMs?: number;
   pollMs?: number;
   pullMs?: number;
@@ -43,7 +46,8 @@ export class HiveApp extends EventEmitter {
   private notesSent = 0;
   private offer: { ai: AiId; text: string; fix: boolean; message: string } | null = null;
   private readonly engine: SyncEngine;
-  private readonly live: LiveClient | null;
+  private readonly live: LiveClient | RelayLive | null;
+  private readonly relay: Relay | null;
   private ais: AiInfo[];
   private models: Partial<Record<AiId, AiModel[]>> = {};
   private reading: AbortController | null = null;
@@ -68,7 +72,9 @@ export class HiveApp extends EventEmitter {
     this.keys = options.keys ?? new KeyStore(this.engine.folder);
     this.ais = options.adapters.map((a) => this.describe(a, { ready: false, message: 'Checking…' }));
     const l = options.live;
-    this.live = l ? new LiveClient(l.url, l.code, this.me) : null;
+    this.relay = l?.mode === 'relay' ? l.relay : null;
+    this.live = !l ? null : l.mode === 'relay' ? l.client : new LiveClient(l.url, l.code, this.me);
+    if (this.relay) this.relay.onPeople = () => this.changed();
   }
 
   private get store() { return this.engine.store; }
@@ -480,10 +486,12 @@ export class HiveApp extends EventEmitter {
       const clean = typeof text === 'string' ? hideKeys(text.trim()) : '';
       if (!clean) throw new Error('Type a message first.');
       if (clean.length > MAX_CHAT) throw new Error('That message is too long.');
-      if (!this.live?.connected) throw new Error('Chat needs the host online.');
+      if (!this.live?.connected) throw new Error(this.relay ? 'Chat needs the server. Try again when it is back.' : 'Chat needs the host online.');
       this.live.chat(clean);
       return null;
     },
+    getInvite: async () => { if (!this.relay) throw new Error('This project has no group.'); return { invite: await this.relay.invite() }; },
+    removeMember: async ({ id }) => { if (!this.relay) throw new Error('This project has no group.'); await this.relay.remove(String(id)); return null; },
     newChat: async () => {
       this.idle();
       this.store.update({ sessions: { ...this.store.data.sessions, [this.adapter.id]: undefined } });
@@ -545,7 +553,8 @@ export class HiveApp extends EventEmitter {
       me: this.me, project: this.project, folder: this.engine.folder,
       ais: this.ais, currentAi: this.adapter.id, aiRunning: !!this.running, aiStopping: this.running?.signal.aborted ?? false,
       sync: this.engine.info, approval: this.engine.approval, conflict: this.conflict,
-      live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l?.joinCode ?? null, repo: l?.repo ?? null },
+      live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l && l.mode !== 'relay' ? l.joinCode : null, repo: l && l.mode !== 'relay' ? l.repo ?? null : null },
+      group: this.relay && { owner: this.relay.isOwner, members: this.relay.members() },
       users: this.live?.users ?? [],
       overflow: this.offer && { ai: this.adapter.label, message: this.offer.message },
       settings: { autoOverflow: this.store.data.autoOverflow, budgetUsd: this.store.data.budgetUsd, notes: this.store.data.notes },

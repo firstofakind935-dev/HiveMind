@@ -17,6 +17,8 @@ used through its official CLI and their own login, or an API key if they choose.
 | `src/adapters/*` | Fake, Claude Code, Codex |
 | `src/setup.ts`, `src/pick.ts` | Start page: folder window, checks, makes the repo |
 | `src/session.ts` | Opens one project, with its live server |
+| `server/` | The HiveMind server for Railway. Knows nothing about Git or the content |
+| `src/lock.ts`, `src/relay.ts`, `src/relay-live.ts` | The key, changes and live text for a group on that server |
 | `installer/` | Windows installer and its test |
 | `src/keys.ts` | API keys, in the user's own folder |
 | `src/team.ts`, `src/mcp-team.ts` | Notes between AIs: the app's side and the AI's tools |
@@ -55,6 +57,17 @@ used through its official CLI and their own login, or an API key if they choose.
 - **Start page** refuses folders that would give the AI too much (home, Desktop, drives), and asks first when a folder already
   has an online repo or sits in a cloud folder. "Just me" uses a bare repo in `~/.hivemind/history` as origin, so the sync
   engine works the same with or without GitHub.
+- **HiveMind server** (`server/`) only orders and stores locked data. A push is one Git pack with the change before it named
+  inside, locked with AES-256-GCM. The label of each piece holds its group, kind and number, so the server can't swap pieces.
+  It takes number n+1 only from someone who has n; otherwise the app pulls, merges and tries again, as with Git.
+- **Volume and database.** New packs wait on the volume. When every member has confirmed one, or after 30 days, it moves to
+  Postgres in one transaction and the file goes. Readers can't tell the difference. There must be exactly one server per volume.
+- **Group key** is made on the owner's PC and travels only in the invite. The server gets a token derived from it, to let people
+  join. Each member has their own login token and X25519 key pair, kept in `~/.hivemind/groups`, not in the project.
+- **Removing someone** makes a new key, handed to each remaining member's key pair, and proven to come from the owner. Each new key
+  also locks the one before it, so new members can read old changes. The removed person keeps what they had.
+- **What the server can see:** who is online, sizes, times and counts. It could also refuse to deliver, but not read or forge.
+- **Not covered:** only the owner's PC can remove people. A person who joins fetches every change since the start.
 - **Desktop app** (`installer/window.cjs`) is a thin Electron window. The engine stays a separate Node.js process, because
   the AIs start HiveMind's tools with that same Node.js. The two talk in JSON lines over stdin and stdout; when the window
   is gone, stdin closes and the engine quits. The page has no access to Node or Electron, and can't leave its own address.

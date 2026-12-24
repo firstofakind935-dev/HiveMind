@@ -99,19 +99,19 @@ export class LiveClient extends EventEmitter {
   }
 }
 
-function readEvent(v: unknown): ConsoleEvent | null {
+export function readEvent(v: unknown): ConsoleEvent | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;
   const clean = cleanEvent(o);
   return clean && { ...clean, user: oneLine(String(o.user ?? ''), 60) || 'unknown', userId: String(o.userId ?? '').slice(0, 64) };
 }
 
-function readNote(v: unknown): AiNote | null {
+export function readNote(v: unknown): AiNote | null {
   const c = cleanChat(v);
   return c && { id: c.id, time: c.time, user: c.user, text: oneLine(c.text, 1000), ai: oneLine(String((v as Record<string, unknown>).ai ?? ''), 40) || 'AI' };
 }
 
-function readUser(v: unknown): OnlineUser | null {
+export function readUser(v: unknown): OnlineUser | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;
   return { connId: String(o.connId ?? '').slice(0, 40), name: oneLine(String(o.name ?? ''), 60) || 'unknown', userId: String(o.userId ?? '').slice(0, 64),

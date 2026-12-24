@@ -3,8 +3,8 @@
 Several people work on one project. Each has a full copy of the folder and their own AI.
 You can only prompt your own AI, with your own account. API keys are optional.
 
-- A private Git repo carries the files, so sync works even when the host is offline.
-- The host's app also runs a small live server: shared console, who is online, "go pull" notes.
+- Your own [HiveMind server](server/README.md) or a private GitHub repo carries the files, so sync works when a friend is offline.
+- Everyone sees who is online and what each AI is doing.
 - Built-in chat for people, and short notes between AIs that work at the same time.
 - Supported AIs: Claude Code and Codex.
 
@@ -19,12 +19,16 @@ You still need an AI: install [Claude Code](https://code.claude.com/docs/en/setu
 On the start page you pick how you work:
 
 - **Just me.** The history stays on this PC, in `.hivemind/history` in your user folder.
-- **With friends.** Paste the address of a new, empty, private GitHub repo. This also moves a "Just me" project online: pick the same folder again. Then press **Copy invite** and send it to your friends.
+- **With friends.** Two ways to carry the changes:
+  - **My HiveMind server:** your own server on Railway. Works on any network, and your friends need no GitHub. Everything is locked before it leaves your PC. [How to set it up](server/README.md).
+  - **A GitHub repo:** paste the address of a new, empty, private one. Friends need access to it, and the live view needs the same network or Tailscale.
+
+  Both also move a "Just me" project online: pick the same folder again. Then press **Copy invite** and send it to your friends.
 - **Join a friend.** Paste the invite and choose an empty folder.
 
 Close the window to quit. If your AI is still working, HiveMind asks first. 
 
-**Updates:** HiveMind looks for a new version when it starts and every 6 hours. When there is one, the start page shows **Update now**: it installs and restarts by itself. It uses Git and your own GitHub login, so you need access to the HiveMind repo. The first time, click **Check for updates** at the bottom of the start page and log in if GitHub asks. If a new version can't start, HiveMind goes back to the one before.
+**Updates:** HiveMind looks for a new version when it starts and every 6 hours. When there is one, the start page shows **Update now**: it installs and restarts by itself. If a new version can't start, HiveMind goes back to the one before.
 
 The app is a window (Electron) around the same page that `hivemind` opens in a browser on a Mac.
 
@@ -136,7 +140,7 @@ On an API key you see what HiveMind used in this project: dollars for Claude, to
 
 ## Safety
 
-- **Do not expose the live server to the internet.** Use your LAN or [Tailscale](https://tailscale.com). It is not encrypted by itself; Tailscale adds that.
+- **Do not expose the live server in the app (`hivemind host`) to the internet.** The [Railway server](server/README.md) is the one made for that. Use your LAN or [Tailscale](https://tailscale.com). It is not encrypted by itself; Tailscale adds that.
 - Everyone in the project can read all prompts and AI answers, live and in the repo. Don't type secrets.
 - Never synced, in or out: `.claude/`, `.codex/`, `.agents/`, `.mcp.json`, any `.env` file, keys, `.npmrc`, `node_modules`, links, inner Git repos, files over 50 MB. If the repo already holds one of these (also `.env.example`), HiveMind refuses it until someone removes it.
 - Your AI has no shell and can only touch the project folder. It can't run tests or install packages; you do that.

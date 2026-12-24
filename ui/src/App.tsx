@@ -77,6 +77,13 @@ function Top({ state, run, leave }: { state: AppState; run: Run; leave: (() => v
   const { sync, live, users } = state;
   const [copied, setCopied] = useState(false);
   const people = users.length ? users : [{ connId: 'me', name: state.me.name, userId: state.me.userId, ai: '', aiRunning: state.aiRunning, sync: sync.status, task: '', files: [] }];
+  const shareable = live.joinCode !== null || state.group !== null;
+  const copy = async () => {
+    const got = state.group ? await run('getInvite', {}) : null;
+    if (state.group && !got) return;
+    await navigator.clipboard.writeText(got ? got.invite : invite);
+    setCopied(true); setTimeout(() => setCopied(false), 1800);
+  };
   const invite = `hivemind join ${live.address} --code ${live.joinCode} --repo ${live.repo ?? '<repo>'} --folder <new folder> --name <name>`;
   return (
     <header>
@@ -92,14 +99,14 @@ function Top({ state, run, leave }: { state: AppState; run: Run; leave: (() => v
       <div className="status">
         <div className={`sync ${sync.status}`} role="status">
           <b>{SYNC_WORDS[sync.status]}</b>
-          <small>{sync.unpushed ? `${sync.unpushed} to send` : live.mode === 'none' ? 'No live console' : live.connected ? 'Live' : 'Host offline'}</small>
+          <small>{sync.unpushed ? `${sync.unpushed} to send` : live.mode === 'none' ? 'No live console' : live.connected ? 'Live' : live.mode === 'relay' ? 'Not connected' : 'Host offline'}</small>
         </div>
-        {live.joinCode && <button onClick={() => void navigator.clipboard.writeText(invite).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); })}>{copied ? 'Invite copied' : 'Copy invite'}</button>}
+        {shareable && <button onClick={() => void copy()}>{copied ? 'Invite copied' : 'Copy invite'}</button>}
         {leave && <button disabled={state.aiRunning} onClick={leave}>Projects</button>}
         <button onClick={() => void run('sync', {})} disabled={sync.status === 'syncing' || state.aiRunning}>Sync now</button>
       </div>
       {sync.message && !['approval', 'conflict'].includes(sync.status) && <p className={`strip ${sync.status === 'offline' ? '' : 'bad'}`}>{sync.message}</p>}
-      {live.mode !== 'none' && !live.connected && live.message && <p className="strip">{live.message}</p>}
+      {live.mode !== 'none' && !live.connected && live.message && live.message !== sync.message && <p className="strip">{live.message}</p>}
     </header>
   );
 }
@@ -324,7 +331,7 @@ function Chat({ state, chat, run }: { state: AppState; chat: ChatMessage[]; run:
   return (
     <div className="chat">
       <ol ref={box} tabIndex={0} aria-label="Chat messages" onScroll={(e) => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 60; }}>
-        {!chat.length && <li className="empty">{online ? 'No messages yet. Say hello to your team.' : 'Chat opens when the host is online.'}</li>}
+        {!chat.length && <li className="empty">{online ? 'No messages yet. Say hello to your team.' : state.group ? 'Chat opens when the server can be reached.' : 'Chat opens when the host is online.'}</li>}
         {chat.map((m, i) => {
           const follows = i > 0 && chat[i - 1]!.userId === m.userId && chat[i - 1]!.user === m.user && Date.parse(m.time) - Date.parse(chat[i - 1]!.time) < 300_000;
           return (
@@ -349,6 +356,7 @@ function Settings({ state, run }: { state: AppState; run: Run }) {
   const [cap, setCap] = useState(settings.budgetUsd === null ? '' : String(settings.budgetUsd));
   return (
     <div className="scroll settings">
+      {state.group && <Group group={state.group} run={run} />}
       {state.ais.map((a) => <AiAccess key={a.id} ai={a} busy={state.aiRunning} run={run} />)}
       <section>
         <h3>Spending on API keys</h3>
@@ -366,6 +374,28 @@ function Settings({ state, run }: { state: AppState; run: Run }) {
         <p className="hint">Notes tell a teammate's AI about things like a renamed function. They never start an AI.</p>
       </section>
     </div>
+  );
+}
+
+function Group({ group, run }: { group: NonNullable<AppState['group']>; run: Run }) {
+  const [asking, setAsking] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const remove = async (id: string) => { setBusy(true); await run('removeMember', { id }); setBusy(false); setAsking(null); };
+  return (
+    <section>
+      <h3>People in this group</h3>
+      <ul className="members">
+        {group.members.map((m) => (
+          <li key={m.id}>
+            <Cell name={m.name} id={m.id} />
+            <span><b>{m.name}{m.me ? ' (you)' : ''}</b><small>{m.owner ? 'Made the group' : ''}{m.owner && m.waiting ? ', ' : ''}{m.waiting ? `${m.waiting} ${m.waiting === 1 ? 'change' : 'changes'} waiting` : m.owner ? '' : 'Has everything'}</small></span>
+            {group.owner && !m.me && asking !== m.id && <button onClick={() => setAsking(m.id)}>Remove</button>}
+            {asking === m.id && <div className="sure"><p>{m.name} keeps the files they already have, but gets nothing new. Old invites stop working.</p><div className="row"><button className="go" autoFocus disabled={busy} onClick={() => setAsking(null)}>Keep {m.name}</button><button disabled={busy} onClick={() => void remove(m.id)}>{busy ? 'Removing' : `Remove ${m.name}`}</button></div></div>}
+          </li>
+        ))}
+      </ul>
+      <p className="hint">Everything you share is locked with this group's key before it leaves your PC. Your invite holds that key, so send it only to people you trust.</p>
+    </section>
   );
 }
 

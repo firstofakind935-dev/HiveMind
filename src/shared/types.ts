@@ -77,6 +77,9 @@ export interface AiInfo {
   spent: KeySpend | null;
   id: AiId; label: string; ready: boolean; message: string; hasSession: boolean; access: Access; keySaved: boolean }
 
+/** waiting: how many changes this person has not got yet. */
+export interface GroupMember { id: string; name: string; me: boolean; owner: boolean; waiting: number }
+
 export interface AppState {
   me: { name: string; userId: string };
   project: string;
@@ -88,7 +91,9 @@ export interface AppState {
   sync: SyncInfo;
   approval: Approval | null;
   conflict: ConflictFile[] | null;
-  live: { mode: 'host' | 'guest' | 'none'; connected: boolean; address: string | null; message: string; joinCode: string | null; repo: string | null };
+  live: { mode: 'host' | 'guest' | 'relay' | 'none'; connected: boolean; address: string | null; message: string; joinCode: string | null; repo: string | null };
+  /** Set when the project goes through a HiveMind server. */
+  group: { owner: boolean; members: GroupMember[] } | null;
   users: OnlineUser[];
   /** Set when the account hit its limit and a key could go on. */
   overflow: { ai: string; message: string } | null;
@@ -113,6 +118,10 @@ export interface UiCalls {
   setSettings: { args: { autoOverflow?: boolean; budgetUsd?: number | null; notes?: boolean }; result: null };
   overflow: { args: { accept: boolean; always?: boolean }; result: null };
   chat: { args: { text: string }; result: null };
+  /** The invite holds the group's key, so it only leaves the app on a click. */
+  getInvite: { args: Record<string, never>; result: { invite: string } };
+  /** Everyone else gets a new key. */
+  removeMember: { args: { id: string }; result: null };
   newChat: { args: Record<string, never>; result: null };
   recheckAi: { args: Record<string, never>; result: null };
   sync: { args: Record<string, never>; result: null };
@@ -129,8 +138,8 @@ export interface UiCalls {
 /** With the default model we don't know which one runs, so offer only what every model takes. */
 export const sharedEfforts = (models: AiModel[]): string[] => (models[0]?.efforts ?? []).filter((e) => models.every((m) => m.efforts.includes(e)));
 
-/** solo: history stays on this PC. share: through an online repo. join: someone else's project. */
-export interface SetupPlan { mode: 'solo' | 'share' | 'join'; name: string; repo?: string; invite?: string; bind?: string }
+/** solo: history stays on this PC. share: through a HiveMind server or an online repo. join: someone else's project. */
+export interface SetupPlan { mode: 'solo' | 'share' | 'join'; name: string; via?: 'server' | 'repo'; server?: string; adminCode?: string; repo?: string; invite?: string; bind?: string }
 export interface UpdateState {
   version: string;
   /** "setup" means the update needs a new setup file. */
@@ -148,6 +157,8 @@ export interface SetupState {
   gitMissing: boolean;
   projects: { folder: string; name: string; missing: boolean }[];
   addresses: { ip: string; tailscale: boolean }[];
+  /** The HiveMind server used last. Its admin code is saved, but never shown. */
+  server: string | null;
   /** Only in the desktop app. */
   update: UpdateState | null;
 }
