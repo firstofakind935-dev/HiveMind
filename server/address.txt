@@ -1,1 +1,2 @@
 # The address of the shared HiveMind server goes on the next line, for example https://something.up.railway.app
+https://hivemindaccess.up.railway.app
