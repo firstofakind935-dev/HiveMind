@@ -137,18 +137,18 @@ export class LiveClient extends EventEmitter {
         this.socket?.terminate();
     }
 }
-function readEvent(v) {
+export function readEvent(v) {
     if (!v || typeof v !== 'object')
         return null;
     const o = v;
     const clean = cleanEvent(o);
     return clean && { ...clean, user: oneLine(String(o.user ?? ''), 60) || 'unknown', userId: String(o.userId ?? '').slice(0, 64) };
 }
-function readNote(v) {
+export function readNote(v) {
     const c = cleanChat(v);
     return c && { id: c.id, time: c.time, user: c.user, text: oneLine(c.text, 1000), ai: oneLine(String(v.ai ?? ''), 40) || 'AI' };
 }
-function readUser(v) {
+export function readUser(v) {
     if (!v || typeof v !== 'object')
         return null;
     const o = v;

@@ -4,12 +4,12 @@ import { newId } from './util.js';
 export class StateStore {
     dir;
     data;
-    constructor(gitDir, name, branch) {
+    constructor(gitDir, name, branch, userId = newId(8)) {
         this.dir = join(gitDir, 'hivemind');
         mkdirSync(this.dir, { recursive: true, mode: 0o700 });
         const fresh = {
-            userId: newId(8), name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
-            sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null,
+            userId, name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
+            sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null, relay: null,
         };
         let saved = {};
         try {

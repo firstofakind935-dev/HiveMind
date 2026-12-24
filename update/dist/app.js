@@ -30,6 +30,7 @@ export class HiveApp extends EventEmitter {
     offer = null;
     engine;
     live;
+    relay;
     ais;
     models = {};
     reading = null;
@@ -54,7 +55,10 @@ export class HiveApp extends EventEmitter {
         this.keys = options.keys ?? new KeyStore(this.engine.folder);
         this.ais = options.adapters.map((a) => this.describe(a, { ready: false, message: 'Checking…' }));
         const l = options.live;
-        this.live = l ? new LiveClient(l.url, l.code, this.me) : null;
+        this.relay = l?.mode === 'relay' ? l.relay : null;
+        this.live = !l ? null : l.mode === 'relay' ? l.client : new LiveClient(l.url, l.code, this.me);
+        if (this.relay)
+            this.relay.onPeople = () => this.changed();
     }
     get store() { return this.engine.store; }
     get me() { return { name: this.store.data.name, userId: this.store.data.userId }; }
@@ -548,10 +552,14 @@ export class HiveApp extends EventEmitter {
             if (clean.length > MAX_CHAT)
                 throw new Error('That message is too long.');
             if (!this.live?.connected)
-                throw new Error('Chat needs the host online.');
+                throw new Error(this.relay ? 'Chat needs the server. Try again when it is back.' : 'Chat needs the host online.');
             this.live.chat(clean);
             return null;
         },
+        getInvite: async () => { if (!this.relay)
+            throw new Error('This project has no group.'); return { invite: await this.relay.invite() }; },
+        removeMember: async ({ id }) => { if (!this.relay)
+            throw new Error('This project has no group.'); await this.relay.remove(String(id)); return null; },
         newChat: async () => {
             this.idle();
             this.store.update({ sessions: { ...this.store.data.sessions, [this.adapter.id]: undefined } });
@@ -621,7 +629,8 @@ export class HiveApp extends EventEmitter {
             me: this.me, project: this.project, folder: this.engine.folder,
             ais: this.ais, currentAi: this.adapter.id, aiRunning: !!this.running, aiStopping: this.running?.signal.aborted ?? false,
             sync: this.engine.info, approval: this.engine.approval, conflict: this.conflict,
-            live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l?.joinCode ?? null, repo: l?.repo ?? null },
+            live: { mode: l?.mode ?? 'none', connected: this.live?.connected ?? false, address: l?.address ?? null, message: this.live?.message ?? '', joinCode: l && l.mode !== 'relay' ? l.joinCode : null, repo: l && l.mode !== 'relay' ? l.repo ?? null : null },
+            group: this.relay && { owner: this.relay.isOwner, members: this.relay.members() },
             users: this.live?.users ?? [],
             overflow: this.offer && { ai: this.adapter.label, message: this.offer.message },
             settings: { autoOverflow: this.store.data.autoOverflow, budgetUsd: this.store.data.budgetUsd, notes: this.store.data.notes },

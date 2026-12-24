@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { HiveApp } from './app.js';
 import { Hub, newJoinCode } from './hub.js';
 import { DEFAULT_PORT, LiveClient, liveUrl } from './live.js';
+import { Relay } from './relay.js';
+import { RelayLive } from './relay-live.js';
 import { SyncEngine } from './sync.js';
 import { errorText, newId } from './util.js';
 const wrap = (h) => (h.includes(':') ? `[${h}]` : h);
@@ -13,6 +16,20 @@ export async function openSession(start, adapters) {
     let live;
     let hub = null;
     let engine;
+    if (start.as === 'relay') {
+        engine = await SyncEngine.open({ folder: start.folder, name: start.name, role: start.role, relay: start.relay });
+        return relaySession(engine, start.relay, adapters);
+    }
+    if (start.as === 'open') {
+        const saved = savedRelay(start.folder);
+        if (saved) {
+            const relay = Relay.open(saved.group, saved.member, start.home);
+            engine = await SyncEngine.open({ folder: start.folder, name: start.name ?? '', role: 'open', relay });
+            // A new name can wait until the server is back.
+            void relay.refresh().then(() => relay.setName(engine.store.data.name)).catch(() => undefined);
+            return relaySession(engine, relay, adapters);
+        }
+    }
     if (start.as === 'host') {
         engine = await SyncEngine.open({ folder: start.folder, repo: start.repo, name: start.name, role: 'host' });
         const code = (!start.newCode && engine.store.data.hostCode) || newJoinCode();
@@ -54,6 +71,20 @@ export async function openSession(start, adapters) {
     }
     const app = new HiveApp({ engine, adapters, live });
     return { app, engine, notes, close: async () => { await app.close(); await hub?.close(); } };
+}
+function relaySession(engine, relay, adapters) {
+    const app = new HiveApp({ engine, adapters, live: { mode: 'relay', client: new RelayLive(relay), relay, address: relay.server } });
+    return { app, engine, notes: [`\nConnected through ${relay.server}`], close: () => app.close() };
+}
+/** Reads which group a folder belongs to, without opening it. */
+export function savedRelay(folder) {
+    try {
+        const r = JSON.parse(readFileSync(join(folder, '.git', 'hivemind', 'state.json'), 'utf8')).relay;
+        return r && /^[a-f0-9]{16,64}$/.test(r.group) && /^[a-f0-9]{16,64}$/.test(r.member) ? r : null;
+    }
+    catch {
+        return null;
+    }
 }
 function probe(url, code, name) {
     return new Promise((resolve) => {
