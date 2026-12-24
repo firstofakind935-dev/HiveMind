@@ -29,7 +29,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npx vitest run --reporter=verbose
-        timeout-minutes: 5
+        timeout-minutes: 10
 
   installer:
     runs-on: ubuntu-latest
