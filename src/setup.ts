@@ -1,3 +1,4 @@
+import type { Updater } from './update.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
@@ -14,7 +15,7 @@ import { checkRepoUrl, sameRepo } from './sync.js';
 import { errorText, findCommand, isInside, newId, oneLine, scrub } from './util.js';
 
 interface Saved { name: string; projects: { folder: string; bind: string | null }[] }
-interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void }
+interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void; updater?: Updater; restart?: () => void }
 
 const CLOUD = /^(onedrive|dropbox|google drive|googledrive|my drive|icloud ?drive|mobile documents|cloudstorage|box)\b/i;
 const BIG_FOLDERS = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos', 'movies', 'library', 'appdata', 'applications', 'public'];
@@ -60,6 +61,7 @@ export class Setup extends EventEmitter {
   constructor(private readonly options: SetupOptions) {
     super();
     this.home = options.home ?? hivemindHome();
+    options.updater?.on('change', () => this.changed());
     let saved: Partial<Saved> = {};
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<Saved>; } catch { /* first start */ }
     let user = '';
@@ -83,6 +85,7 @@ export class Setup extends EventEmitter {
       gitMissing: !findCommand('git', '/nowhere'),
       projects: this.saved.projects.map((p) => ({ folder: p.folder, name: basename(p.folder), missing: !existsSync(join(p.folder, '.git')) })),
       addresses: lanAddresses().map((ip) => ({ ip, tailscale: isTailscale(ip) })).sort((a, b) => Number(b.tailscale) - Number(a.tailscale)),
+      update: this.options.updater?.state() ?? null,
     };
   }
   private changed(): void { this.emit('setup'); }
@@ -127,6 +130,16 @@ export class Setup extends EventEmitter {
       if (!this.session) return null;
       if (this.session.app.state().aiRunning) throw new Error('Your AI is still working. Stop it or wait.');
       await this.closeSession();
+      return null;
+    },
+    checkUpdate: async () => { this.free(); await this.options.updater?.check(false); return null; },
+    installUpdate: async () => {
+      this.free();
+      if (this.session) throw new Error('Go back to your projects first.');
+      if (!this.options.updater) throw new Error('Updates only work in the desktop app.');
+      this.step('Updating HiveMind. It restarts by itself');
+      try { await this.options.updater.install(); } catch (e) { this.step(null); throw e; }
+      this.options.restart?.();
       return null;
     },
     quit: async () => { setTimeout(() => this.options.quit?.(), 100); return null; },

@@ -131,6 +131,13 @@ export const sharedEfforts = (models: AiModel[]): string[] => (models[0]?.effort
 
 /** solo: history stays on this PC. share: through an online repo. join: someone else's project. */
 export interface SetupPlan { mode: 'solo' | 'share' | 'join'; name: string; repo?: string; invite?: string; bind?: string }
+export interface UpdateState {
+  version: string;
+  /** "setup" means the update needs a new setup file. */
+  status: 'idle' | 'checking' | 'latest' | 'new' | 'setup';
+  found: string | null;
+  problem: string;
+}
 export interface SetupState {
   /** A project is open, so the page shows that instead. */
   open: boolean;
@@ -141,6 +148,8 @@ export interface SetupState {
   gitMissing: boolean;
   projects: { folder: string; name: string; missing: boolean }[];
   addresses: { ip: string; tailscale: boolean }[];
+  /** Only in the desktop app. */
+  update: UpdateState | null;
 }
 export interface SetupCalls {
   chooseFolder: { args: SetupPlan; result: null };
@@ -150,5 +159,7 @@ export interface SetupCalls {
   openProject: { args: { folder: string }; result: null };
   forget: { args: { folder: string }; result: null };
   leave: { args: Record<string, never>; result: null };
+  checkUpdate: { args: Record<string, never>; result: null };
+  installUpdate: { args: Record<string, never>; result: null };
   quit: { args: Record<string, never>; result: null };
 }

@@ -40,6 +40,11 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
           {setup.gitMissing && <p className="strip bad" role="alert"><span>Git is missing on this PC. Install it from <a href="https://git-scm.com" target="_blank" rel="noreferrer">git-scm.com</a>, then start HiveMind again.</span></p>}
           {(error || setup.problem) && <p className="strip bad" role="alert">{error || setup.problem}</p>}
 
+          {(setup.update?.status === 'new' || setup.update?.status === 'setup') && !setup.ask && <p className="strip" role="status">
+            <span>HiveMind {setup.update.found} is here. You have {setup.update.version}.{setup.update.status === 'setup' && <> This one needs the new setup file from <a href="https://github.com/firstofakind935-dev/HiveMind/actions" target="_blank" rel="noreferrer">GitHub</a>.</>}</span>
+            {setup.update.status === 'new' && <button className="go" disabled={busy || stopped} onClick={() => void run('installUpdate', {})}>Update now</button>}
+          </p>}
+
           {setup.ask ? (
             <div className="check" role="alertdialog" aria-label="Check before you go on">
               <h2>Check this first</h2>
@@ -77,6 +82,9 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
           <p className="step" role="status">{setup.busy ?? ''}{picking && <button onClick={() => void run('cancelChoose', {})}>Cancel</button>}</p>
         </section>
       </main>
+      {setup.update && <footer><span>Version {setup.update.version}</span>
+        <button disabled={busy || stopped || setup.gitMissing || setup.update.status === 'checking'} onClick={() => void run('checkUpdate', {})}>{setup.update.status === 'checking' ? 'Checking' : 'Check for updates'}</button>
+        <span role="status">{setup.update.problem || (setup.update.status === 'latest' ? 'You have the newest version.' : '')}</span></footer>}
     </div>
   );
 }

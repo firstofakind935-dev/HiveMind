@@ -43,6 +43,17 @@ $main.CloseMainWindow() | Out-Null
 Wait-For 'everything to stop' { !(Engines) -and !(Get-Process HiveMind -ErrorAction SilentlyContinue) -and !(Test-Path $running) } | Out-Null
 'Opened from the shortcut and closed'
 
+# A pretend release, so the app can update itself. Same files, higher version.
+$code = "$env:RUNNER_TEMP\release"
+New-Item -ItemType Directory $code | Out-Null
+Copy-Item "$dir\app\resources\server" "$code\update" -Recurse
+$about = "$code\update\package.json"
+[IO.File]::WriteAllText($about, ([IO.File]::ReadAllText($about) -replace '"version": "[^"]+"', '"version": "99.0.0"'))
+git -C $code init -q -b main; git -C $code config core.autocrlf false; git -C $code add -A -f
+git -C $code -c user.name=T -c user.email=t@t commit -q -m release
+if ($LASTEXITCODE -ne 0) { throw 'Could not make the pretend release' }
+$env:HIVEMIND_UPDATE_REPO = $code
+
 $exe = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
 Start-Process $exe '--remote-debugging-port=9333'
 Wait-For 'the engine' { Test-Path $running } | Out-Null

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { findCommand, scrub, type Command } from './util.js';
 
 export interface GitResult { code: number; stdout: Buffer; stderr: string }
-export interface GitOptions { input?: string; allowFail?: boolean; timeoutMs?: number }
+export interface GitOptions { input?: string; allowFail?: boolean; timeoutMs?: number; env?: Record<string, string> }
 
 export class GitError extends Error {}
 
@@ -27,7 +27,7 @@ export class Git {
     if (this.identity) config.push(`user.name=${this.identity.name}`, `user.email=${this.identity.email}`);
     const env: NodeJS.ProcessEnv = {
       ...process.env, LC_ALL: 'C', LANGUAGE: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'file:https:http:ssh',
-      GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no', GIT_LITERAL_PATHSPECS: '1',
+      GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no', GIT_LITERAL_PATHSPECS: '1', ...options.env,
     };
     // These would point git at another repo or program.
     for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_EXTERNAL_DIFF']) delete env[k];

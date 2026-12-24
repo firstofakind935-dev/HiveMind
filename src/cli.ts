@@ -9,6 +9,7 @@ import { hivemindHome } from './keys.js';
 import { DEFAULT_PORT } from './live.js';
 import { openSession } from './session.js';
 import { Setup } from './setup.js';
+import { Updater } from './update.js';
 import { UiServer } from './ui-server.js';
 import { errorText } from './util.js';
 
@@ -87,18 +88,25 @@ async function startPage(uiPort: number, browser: boolean, inShell: boolean): Pr
     if (alive) { console.log('HiveMind is already running.'); if (browser) openPage(last.url); return; }
   }
   let quit = (): void => undefined;
-  const setup = new Setup({ adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal: AbortSignal) => shell.pick(signal) } : {}) });
+  const updater = shell ? new Updater({ home: hivemindHome(), version: ownVersion(), base: Number(process.env.HIVEMIND_BASE) || 0, repo: process.env.HIVEMIND_UPDATE_REPO }) : undefined;
+  const setup = new Setup({ updater, restart: () => shell?.say({ type: 'restart' }), adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal: AbortSignal) => shell.pick(signal) } : {}) });
   const ui = new UiServer(setup);
   quit = quitWith(async () => { rmSync(file, { force: true }); await setup.close(); }, ui);
   const url = await ui.listen(uiPort);
   mkdirSync(hivemindHome(), { recursive: true, mode: 0o700 });
   writeFileSync(file, JSON.stringify({ url }), { mode: 0o600 });
-  if (shell) { shell.onQuit(() => quit()); shell.say({ type: 'url', url, mine: true }); return; }
+  if (shell) {
+    shell.onQuit(() => quit());
+    shell.say({ type: 'url', url, mine: true });
+    void updater!.check(true);
+    setInterval(() => void updater!.check(true), 6 * 3600_000).unref();
+    return;
+  }
   console.log(`HiveMind is running. Close this window to quit.\n\nYour page (keep this link private):\n  ${url}`);
   if (browser) openPage(url);
 }
 
-/** The desktop window that started us (installer/shell/main.cjs). JSON lines over stdin and stdout. */
+/** The desktop window that started us (installer/window.cjs). JSON lines over stdin and stdout. */
 class Shell {
   private next = 1;
   private readonly picks = new Map<unknown, (path: string | null) => void>();
@@ -128,6 +136,8 @@ class Shell {
     });
   }
 }
+
+const ownVersion = (): string => (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 /** Programs installed a moment ago may be missing from the PATH a shortcut starts with. */
 function widenPath(): void {

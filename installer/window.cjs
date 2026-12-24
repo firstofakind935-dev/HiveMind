@@ -1,28 +1,26 @@
 // The desktop window. The engine (dist/cli.js) runs hidden behind it with its own Node.js, and they talk
 // in JSON lines over stdin and stdout. When this program ends, the engine's stdin closes and it quits too.
+// Started by installer/shell/boot.cjs. It travels with the engine, so updates cover it too.
 const { app, BrowserWindow, Menu, dialog, screen, shell, session } = require('electron');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { join } = require('node:path');
 
-const at = (...p) => join(process.resourcesPath, ...p);
-const NODE = process.env.HIVEMIND_DEV_NODE && !app.isPackaged ? process.env.HIVEMIND_DEV_NODE : at(process.platform === 'win32' ? 'node.exe' : 'node');
-const ENGINE = process.env.HIVEMIND_DEV_ENGINE && !app.isPackaged ? process.env.HIVEMIND_DEV_ENGINE : at('server', 'dist', 'cli.js');
-
+let boot;
 let win = null;
 let engine = null;
 let origin = '';
 let quitting = false;
 
-if (!app.requestSingleInstanceLock()) app.quit();
-else {
+module.exports = (from) => {
+  boot = from;
   app.setAppUserModelId('HiveMind');
   app.on('second-instance', show);
   app.on('activate', show);
   app.on('window-all-closed', quit);
   app.on('before-quit', (e) => { if (engine) { e.preventDefault(); quit(); } });
   app.whenReady().then(start).catch(fail);
-}
+};
 
 function show() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
 
@@ -34,7 +32,8 @@ function start() {
   session.defaultSession.setPermissionCheckHandler((_c, what) => allowed(what));
 
   let said = '';
-  engine = spawn(NODE, [ENGINE, 'start', '--shell'], { cwd: app.getPath('home'), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  engine = spawn(boot.node, [join(__dirname, 'dist', 'cli.js'), 'start', '--shell'], {
+    env: { ...process.env, HIVEMIND_BASE: String(boot.base) }, cwd: app.getPath('home'), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   engine.stdin.on('error', () => {});
   engine.stderr.on('data', (d) => { said = (said + d).slice(-2000); });
   engine.on('error', fail);
@@ -46,7 +45,8 @@ function start() {
   createInterface({ input: engine.stdout }).on('line', (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return; }
-    if (m.type === 'url') { elsewhere = !m.mine; open(m.url); }
+    if (m.type === 'url') { elsewhere = !m.mine; boot.works(); open(m.url); }
+    else if (m.type === 'restart') { app.relaunch(); quit(); }
     else if (m.type === 'pick') void pick(m.id);
   });
 }
@@ -95,6 +95,8 @@ function quit() {
 function fail(e) {
   if (quitting) return;
   quitting = true;
+  // A new version that can't start gives way to the one before.
+  if (!origin && boot.giveUp()) { if (engine) { engine.kill(); engine = null; } app.relaunch(); app.quit(); return; }
   dialog.showErrorBox('HiveMind could not go on', e instanceof Error ? e.message : String(e));
   if (engine) { engine.kill(); engine = null; }
   app.quit();

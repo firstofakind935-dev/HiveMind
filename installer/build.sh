@@ -8,12 +8,8 @@ NODE_SHA=4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366   # fr
 out=installer/out; stage="$PWD/$out/stage"; zip="${NODE_ZIP:-$out/node-v$NODE-win-x64.zip}"
 version=$(node -p 'require("./package.json").version')
 
-rm -rf "$stage" dist; mkdir -p "$stage/server"
-npm run build
-cp -r dist package.json "$stage/server/"
-# The page is already built, so "ws" is the only package the app needs.
-mkdir -p "$stage/server/node_modules"
-cp -r node_modules/ws "$stage/server/node_modules/"
+rm -rf "$stage"; mkdir -p "$stage"
+installer/pack.sh "$stage/server"
 
 [ -f "$zip" ] || curl -fsSL -o "$zip" "https://nodejs.org/dist/v$NODE/node-v$NODE-win-x64.zip"
 echo "$NODE_SHA  $zip" | sha256sum -c -

@@ -22,9 +22,13 @@ On the start page you pick how you work:
 - **With friends.** Paste the address of a new, empty, private GitHub repo. This also moves a "Just me" project online: pick the same folder again. Then press **Copy invite** and send it to your friends.
 - **Join a friend.** Paste the invite and choose an empty folder.
 
-Close the window to quit. If your AI is still working, HiveMind asks first. To update, close HiveMind and run a newer setup file.
+Close the window to quit. If your AI is still working, HiveMind asks first. 
+
+**Updates:** HiveMind looks for a new version when it starts and every 6 hours. When there is one, the start page shows **Update now**: it installs and restarts by itself. It uses Git and your own GitHub login, so you need access to the HiveMind repo. The first time, click **Check for updates** at the bottom of the start page and log in if GitHub asks. If a new version can't start, HiveMind goes back to the one before.
 
 The app is a window (Electron) around the same page that `hivemind` opens in a browser on a Mac.
+
+**Make a release:** raise `version` in `package.json`, push, and wait for green tests. Then run `installer/pack.sh update`, `git add -f update`, commit and push to `main`. Anyone who can push to `main` can change what runs on everyone's PC after they click **Update now**, so give that access only to people you trust.
 
 The setup file is made by `installer/build.sh`. GitHub Actions builds and tests one for every push (Actions, newest run, **HiveMind-Setup**).
 

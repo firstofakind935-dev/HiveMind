@@ -2,15 +2,30 @@
 import { chromium } from 'playwright-core';
 
 const [url, shots] = process.argv.slice(2);
-let browser;
-for (let i = 0; !browser; i++) {
-  try { browser = await chromium.connectOverCDP(url); } catch (e) { if (i > 40) throw e; await new Promise((r) => setTimeout(r, 500)); }
-}
-const context = browser.contexts()[0];
-const page = context.pages()[0] ?? await context.waitForEvent('page');
+let browser, page;
 const errors = [];
-page.on('pageerror', (e) => errors.push(e.message));
+async function connect() {
+  for (let i = 0; ; i++) {
+    try {
+      browser = await chromium.connectOverCDP(url);
+      page = browser.contexts()[0].pages()[0] ?? await browser.contexts()[0].waitForEvent('page', { timeout: 5000 });
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.waitForSelector('.setup footer', { timeout: 10_000 });
+      return;
+    } catch (e) { if (i > 40) throw e; await new Promise((r) => setTimeout(r, 500)); }
+  }
+}
+await connect();
 try {
+  await page.waitForSelector('text=Update now', { timeout: 20_000 });
+  await page.screenshot({ path: `${shots}/update.png` });
+  const gone = new Promise((r) => browser.once('disconnected', r));
+  await page.click('text=Update now');
+  await gone;
+  await connect();
+  if (!(await page.innerText('.setup footer')).includes('Version 99.0.0')) throw new Error('Still the old version after the update');
+  console.log('Updated itself and restarted');
+
   await page.fill('text=Your name', 'Ana');
   await page.click('text=Choose folder');
   await page.waitForSelector('#ask', { timeout: 50_000 });
