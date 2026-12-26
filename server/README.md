@@ -34,12 +34,13 @@ To take someone out, open **Settings** in the project and press **Remove**. Ever
 
 ## Good to know
 
-- Anyone who has HiveMind can use the server, and you pay for it. So there are limits: 20 new groups a day from one address, and the space below. Set a spending limit too.
+- Anyone who has HiveMind can use the server, and you pay for it. So there are limits: 20 new groups a day from one address, 1 GB of changes a day from one address, and the space below. Set a spending limit too.
+- A group that used all its space stops syncing. Its maker can press **Delete group** in **Settings**, then make a new one from the same folder. That frees the space.
 - Never run more than one copy (replica) of this service. Railway doesn't allow that with a volume anyway.
 - Lose the server, and nobody loses work: every person has the whole project on their PC.
 - Only the PC that made the group can remove people. Keep a backup of `.hivemind/groups` in your user folder, and keep it private.
 - A lost key can't be brought back, by anyone.
-- One change can be up to 250 MB. Single files over 50 MB don't sync.
+- One change can be up to 250 MB. Bigger ones go in several steps. Single files over 50 MB don't sync.
 
 ## Settings
 

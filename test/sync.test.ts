@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SyncEngine } from '../src/sync.js';
@@ -288,5 +288,9 @@ describe.concurrent('setup', () => {
     const again = await SyncEngine.open({ folder: A, name: 'Ana', role: 'open' });
     expect(() => again.store.lock()).toThrow(/already open/);
     release(); again.store.lock()();
+    // After a crash the file stays, and its number may now belong to another program.
+    const file = join(a.store.dir, 'lock'); writeFileSync(file, String(process.pid));
+    expect(() => again.store.lock()).toThrow(/already open/);
+    utimesSync(file, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000)); again.store.lock()();
   });
 });

@@ -124,6 +124,8 @@ export class SyncEngine extends EventEmitter {
     return next;
   }
 
+  fail(e: unknown): void { this.setStatus('error', errorText(e)); }
+
   private setStatus(status: SyncStatus, message = ''): void {
     this.info = { ...this.info, status, message };
     this.emit('change');
@@ -136,6 +138,7 @@ export class SyncEngine extends EventEmitter {
 
   private async syncNow(): Promise<SyncStatus> {
     try {
+      if (!existsSync(this.folder)) throw new Error('The project folder is gone. Did it move, or get a new name? Put it back, or open it again from its new place.');
       if (await this.inMerge()) { this.setStatus('conflict', 'Two people changed the same lines.'); return 'conflict'; }
       this.setStatus('syncing');
       await this.commitManual();
@@ -147,7 +150,7 @@ export class SyncEngine extends EventEmitter {
       return result;
     } catch (e) {
       await this.countUnpushed().catch(() => undefined);
-      this.setStatus('error', errorText(e));
+      this.fail(e);
       return 'error';
     }
   }
@@ -225,10 +228,15 @@ export class SyncEngine extends EventEmitter {
     const tracked = new Map((candidates.size ? await this.git.list(['ls-files', '-z']) : []).map((p) => [foldPath(p), p]));
     const skipped: SyncInfo['skipped'] = [];
     const add: string[] = [];
-    for (const path of candidates) {
-      const reason = this.localProblem(path, tracked);
+    // The server takes only so much at once, so the rest waits for the next sync. Files the team already has go first.
+    let left = this.relay && candidates.size ? this.relay.maxSend - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
+    const known = new Set(tracked.values());
+    for (const path of [...candidates].sort((a, b) => Number(known.has(b)) - Number(known.has(a)))) {
+      let size = 0;
+      try { size = lstatSync(join(this.folder, path)).size; } catch { /* deleted */ }
+      const reason = this.localProblem(path, tracked) ?? (size > left ? 'waits until the changes before it are sent' : null);
       if (reason) skipped.push({ path, reason });
-      else { add.push(path); tracked.set(foldPath(path), path); }
+      else { add.push(path); tracked.set(foldPath(path), path); left -= size; }
     }
     this.info.skipped = skipped.slice(0, 100);
     if (add.length) await this.git.run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: add.join('\0') });
@@ -431,6 +439,17 @@ export class SyncEngine extends EventEmitter {
       }
     }
     return null;
+  }
+
+  /** Deletes the group, and makes this a project of its own again. */
+  leaveGroup(): Promise<void> {
+    return this.exclusive(async () => {
+      if (await this.inMerge()) throw new Error('Settle the conflict first.');
+      await this.relay!.erase();
+      this.store.update({ relay: null });
+      await this.git.run(['remote', 'remove', 'origin']);
+      await this.git.run(['update-ref', '-d', this.remoteRef]);
+    });
   }
 
   // ---- conflicts ------------------------------------------------------------
@@ -643,6 +662,12 @@ export const sameRepo = (a: string, b: string): boolean => normalizeUrl(a) === n
 const normalizeUrl = (url: string): string => url.trim().replace(/\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '');
 
 const relayless = (relay: Relay | null, text: string, own: string): string => (relay ? own : text);
+
+/** How much history the others don't have yet. */
+export async function unsentBytes(git: Git, sent: string | null): Promise<number> {
+  if (!(await git.sha('HEAD'))) return 0;
+  return Number(await git.text(['rev-list', '--disk-usage', '--objects', 'HEAD', ...(sent ? [`^${sent}`] : [])]));
+}
 
 async function localBranch(git: Git): Promise<string | null> {
   const local = await git.text(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFail: true });

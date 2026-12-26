@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { fake } from '../src/adapters/fake.js';
@@ -249,5 +250,61 @@ describe('HiveMind server', () => {
     expect(a.s.app.state().sync).toMatchObject({ status: 'error', unpushed: 1 }); expect(a.s.app.state().sync.message).toMatch(/used all its space/);
     await Relay.create(srv.url, '', newId(8), 'Eve', w.dir('e'));
     await expect(Relay.create(srv.url, '', newId(8), 'Eve', w.dir('e'))).rejects.toThrow(/lot of groups/);
+  });
+
+  it('sends a big folder in steps', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url);
+    for (let i = 0; i < 6; i++) writeFileSync(join(w.root, 'a', `big${i}.bin`), randomBytes(48_000));
+    a.relay.maxSend = 240_000; const { engine } = a.s; await engine.sync();
+    expect(engine.info.status).toBe('idle'); expect(engine.info.skipped).toHaveLength(1); expect(engine.info.skipped[0]!.reason).toMatch(/waits/);
+    await engine.sync(); expect(engine.info).toMatchObject({ status: 'idle', skipped: [], unpushed: 0 });
+  }, 60_000);
+
+  it('counts uploads while they run, and what one address sends in a day', async () => {
+    const w = world(); const srv = await serve(w.root, 0, { adminCode: undefined, bytesPerDay: 3_000_000 }); const a = await host(w.root, srv.url);
+    const body = new Uint8Array(randomBytes(1_000_000)); const after = () => a.relay.members()[0] && db.query('SELECT last_seq FROM groups WHERE id = $1', [a.relay.group]).then((r) => r[0]!.last_seq as number);
+    const send = async (n: number) => (await fetch(`${srv.url}/v1/groups/${a.relay.group}/packs?after=${n}&epoch=1`, { method: 'POST', headers: { authorization: a.relay.auth }, body })).status;
+    const n = (await after())!; const many = await Promise.all(Array.from({ length: 8 }, () => send(n)));
+    expect(many.filter((x) => x === 200).length).toBeLessThanOrEqual(1); expect(many).toContain(429);
+    for (let i = 0; i < 4; i++) await send((await after())!);
+    expect(await send((await after())!)).toBe(429); expect(readdirSync(join(srv.dir, 'incoming'))).toEqual([]);
+  });
+
+  it('deletes a group for everyone, and the folder can start a new one', async () => {
+    const w = world(); const srv = await serve(w.root); put(w.root, 'Shop/a.txt', 'a');
+    const s = new Setup({ adapters: [fake], home: w.dir('ha'), pick: async () => w.dir('Shop') }); cleanup.push(() => s.close());
+    const synced = () => until(() => s.app?.state().sync.status === 'idle' && s.app.state().sync.unpushed === 0 && s.app.state().sync.lastSync !== null && s.app.state().live.connected, 'sync');
+    const plan = { mode: 'share' as const, via: 'server' as const, name: 'Ana', server: srv.url, adminCode: ADMIN };
+    await s.calls.chooseFolder(plan); await synced();
+    const invite = (await s.app!.calls.getInvite({})).invite; const { group } = readRelayInvite(invite); const b = await guest(w.root, invite, 'ben');
+    await expect(b.relay.erase()).rejects.toThrow(/Only the person/);
+    expect((await fetch(`${srv.url}/v1/groups/${group}`, { method: 'DELETE', headers: { authorization: b.relay.auth } })).status).toBe(403);
+    await s.calls.deleteGroup({}); expect(s.app).toBeNull();
+    for (const table of ['packs', 'pack_chunks', 'chat', 'members']) expect(await db.query(`SELECT 1 FROM ${table} WHERE group_id = $1`, [group])).toEqual([]);
+    expect(files(srv.dir, group)).toEqual([]);
+    await until(() => /not in this group/.test(b.s.app.state().live.message), 'ben hears it'); expect(get(w.dir('ben'), 'a.txt')).toBe('a');
+    await s.calls.chooseFolder(plan); await synced();
+    const next = (await s.app!.calls.getInvite({})).invite; expect(readRelayInvite(next).group).not.toBe(group);
+    expect(get((await guest(w.root, next, 'cleo')).s.engine.folder, 'a.txt')).toBe('a');
+  }, 60_000);
+
+  it('starts fresh when the history is too big for a new group', async () => {
+    const w = world(); const srv = await serve(w.root); const dir = w.dir('Old'); put(w.root, 'Old/keep.txt', 'k');
+    sh(dir, 'init', '-q', '-b', 'main');
+    for (let i = 0; i < 6; i++) { writeFileSync(join(dir, 'v.bin'), randomBytes(45_000)); sh(dir, 'add', '-A'); sh(dir, 'commit', '-qm', `v${i}`); }
+    const before = sh(dir, 'rev-parse', 'HEAD'); const s = new Setup({ adapters: [fake], home: w.dir('ha'), pick: async () => dir, maxSend: 240_000 }); cleanup.push(() => s.close());
+    await s.calls.chooseFolder({ mode: 'share', via: 'server', name: 'Ana', server: srv.url, adminCode: ADMIN });
+    expect(s.state().ask!.lines.join()).toMatch(/too much history/); await s.calls.answer({ yes: true });
+    await until(() => s.app?.state().sync.status === 'idle' && s.app.state().sync.unpushed === 0 && s.app.state().sync.lastSync !== null, 'sync');
+    expect(sh(dir, 'rev-list', '--count', 'HEAD')).toBe('1'); expect(sh(dir, 'for-each-ref', '--format=%(objectname)', 'refs/hivemind/old')).toBe(before);
+    expect(get(dir, 'keep.txt')).toBe('k');
+  }, 60_000);
+
+  it('forgets the AI output of a group that is long offline', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url); await say(a.s.app, 'write x.txt 1');
+    const inside = srv.s as unknown as { rooms: Map<string, { left: number; peers: Map<string, unknown> }>; sweep(): Promise<void> };
+    const room = () => inside.rooms.get(a.relay.group); await inside.sweep(); expect(room()).toBeDefined();
+    await a.s.close(); await until(() => !room()!.peers.size, 'offline'); await inside.sweep(); expect(room()).toBeDefined();
+    room()!.left -= 90_000_000; await inside.sweep(); expect(room()).toBeUndefined();
   });
 });

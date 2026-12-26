@@ -16,7 +16,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 export type Rows = Record<string, any>[];
 export type Query = (sql: string, params?: unknown[]) => Promise<Rows>;
 export interface Db { query: Query; tx<T>(work: (q: Query) => Promise<T>): Promise<T> }
-export interface Options { db: Db; dir: string; /** Set it to make the server private: then only people with this code can start a group. */ adminCode?: string; /** Then changes move to the database even if someone is still away. */ keepDays?: number; maxPackBytes?: number; maxGroupBytes?: number; maxTotalBytes?: number; /** New groups from one address in a day. */ groupsPerDay?: number }
+export interface Options { db: Db; dir: string; /** Set it to make the server private: then only people with this code can start a group. */ adminCode?: string; /** Then changes move to the database even if someone is still away. */ keepDays?: number; maxPackBytes?: number; maxGroupBytes?: number; maxTotalBytes?: number; /** New groups from one address in a day. */ groupsPerDay?: number; /** Bytes one address may send in a day. */ bytesPerDay?: number }
 
 const JSON_LIMIT = 512 * 1024;
 const REPLY_BYTES = 64 * 1024 * 1024;
@@ -51,7 +51,7 @@ class Refuse extends Error {
 
 interface Member { id: string; owner: boolean; acked: number }
 interface Peer { conn: string; member: string; socket: WebSocket; status: string | null; tokens: number; refilled: number }
-interface Room { peers: Map<string, Peer>; console: { member: string; data: string }[] }
+interface Room { peers: Map<string, Peer>; console: { member: string; data: string }[]; /** When the last person went offline. */ left: number }
 
 export class HiveServer {
   private readonly o: Options;
@@ -61,7 +61,9 @@ export class HiveServer {
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly timers: NodeJS.Timeout[] = [];
   private adminFails = { count: 0, until: 0 };
-  private made = { until: 0, by: new Map<string, number>() };
+  /** What each address did today: groups made and bytes sent. */
+  private today = { until: 0, groups: new Map<string, number>(), bytes: new Map<string, number>() };
+  private readonly uploads = new Set<{ group: string; from: string; size: number }>();
   private closing = false;
 
   constructor(options: Options) {
@@ -146,6 +148,7 @@ export class HiveServer {
     const num = (k: string): number => { const n = Number(url.searchParams.get(k) ?? NaN); if (!Number.isInteger(n) || n < 0 || n > 2 ** 31 - 2) throw new Refuse(400, 'bad request'); return n; };
     switch (what) {
       case 'GET': this.json(res, 200, await this.describe(group, me)); return;
+      case 'DELETE': await this.erase(group, me); this.json(res, 200, {}); return;
       case 'PUT me': {
         const { card } = await this.body(req);
         if (!isBlob(card)) throw new Refuse(400, 'bad request');
@@ -175,13 +178,19 @@ export class HiveServer {
     return { id: o.id, tokenHash: o.tokenHash, card: o.card };
   }
 
+  /** Who is counted for the daily limits. Starts a new day when the old one is over. */
+  private sender(req: IncomingMessage): string {
+    if (this.today.until <= Date.now()) this.today = { until: Date.now() + 86_400_000, groups: new Map(), bytes: new Map() };
+    // Railway's edge sets this header itself, so a caller can't choose it.
+    const ip = String(req.headers['x-real-ip'] ?? req.socket.remoteAddress ?? '');
+    // One home gets a whole block of IPv6 addresses, so only the first half counts.
+    return hash(ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip);
+  }
+
   private async createGroup(req: IncomingMessage): Promise<unknown> {
     const now = Date.now();
-    if (this.made.until <= now) this.made = { until: now + 86_400_000, by: new Map() };
-    // Railway's edge sets this header itself, so a caller can't choose it.
-    const from = hash(String(req.headers['x-real-ip'] ?? req.socket.remoteAddress ?? ''));
-    const before = this.made.by.get(from) ?? 0;
-    if (before >= (this.o.groupsPerDay ?? 20)) throw new Refuse(429, 'enough groups today');
+    const from = this.sender(req);
+    if ((this.today.groups.get(from) ?? 0) >= (this.o.groupsPerDay ?? 20)) throw new Refuse(429, 'enough groups today');
     if (this.adminFails.until <= now) this.adminFails = { count: 0, until: now + 60_000 };
     if (this.adminFails.count >= 20) throw new Refuse(429, 'slow down');
     if (this.o.adminCode && !same(String(req.headers['x-admin-code'] ?? ''), this.o.adminCode)) { this.adminFails.count++; throw new Refuse(403, 'wrong admin code'); }
@@ -194,7 +203,7 @@ export class HiveServer {
       if (!made.length) throw new Refuse(409, 'exists');
       await q('INSERT INTO members (group_id, id, token_hash, card, owner) VALUES ($1, $2, $3, $4, true)', [b.id, member.id, member.tokenHash, member.card]);
     });
-    this.made.by.set(from, (this.made.by.get(from) ?? 0) + 1);
+    this.today.groups.set(from, (this.today.groups.get(from) ?? 0) + 1);
     return {};
   }
 
@@ -247,6 +256,21 @@ export class HiveServer {
     return {};
   }
 
+  /** Frees all the space of a group. People keep the files on their own PCs. */
+  private async erase(group: string, me: Member): Promise<void> {
+    if (!me.owner) throw new Refuse(403, 'not the owner');
+    await this.lock(group, async () => {
+      await this.o.db.tx(async (q) => {
+        for (const table of ['pack_chunks', 'packs', 'chat', 'old_keys', 'members']) await q(`DELETE FROM ${table} WHERE group_id = $1`, [group]);
+        await q('DELETE FROM groups WHERE id = $1', [group]);
+      });
+      await rm(join(this.o.dir, group), { recursive: true, force: true });
+    });
+    const room = this.rooms.get(group);
+    this.rooms.delete(group);
+    for (const p of room?.peers.values() ?? []) p.socket.close(4003);
+  }
+
   // ---- changes --------------------------------------------------------------
 
   private file(group: string, seq: number): string { return join(this.o.dir, group, `${seq}.pack`); }
@@ -254,23 +278,27 @@ export class HiveServer {
   /** Takes a change only from someone who has all the others, so there is one clear order. */
   private async take(group: string, me: Member, after: number, epoch: number, req: IncomingMessage): Promise<unknown> {
     const check = async (q: Query): Promise<void> => {
-      const g = (await q('SELECT epoch, last_seq FROM groups WHERE id = $1', [group]))[0]!;
+      const g = (await q('SELECT epoch, last_seq FROM groups WHERE id = $1', [group]))[0];
+      if (!g) throw new Refuse(401, 'not a member');
       if (g.epoch !== epoch) throw new Refuse(409, 'new key');
       if (g.last_seq !== after) throw new Refuse(409, 'behind');
     };
     await check(this.o.db.query);
     const max = this.o.maxPackBytes ?? 250 * 1024 * 1024;
-    if (Number(req.headers['content-length'] ?? 0) > max) throw new Refuse(413, 'too big');
-    await this.room(group, Number(req.headers['content-length'] ?? 0));
+    const from = this.sender(req);
+    // Counted before it arrives, so uploads at the same time can't all slip under a limit. Without a length, count the most it can be.
+    const upload = { group, from, size: Number(req.headers['content-length']) || max };
+    if (upload.size > max) throw new Refuse(413, 'too big');
     const temp = join(this.o.dir, 'incoming', randomBytes(12).toString('hex'));
     const seq = after + 1;
+    this.uploads.add(upload);
     try {
+      await this.room(upload);
       let size = 0;
       await pipeline(req, async function* (source: AsyncIterable<Buffer>) {
         for await (const part of source) { size += part.length; if (size > max) throw new Refuse(413, 'too big'); yield part; }
       }, createWriteStream(temp, { mode: 0o600 }));
       if (!size) throw new Refuse(400, 'bad request');
-      await this.room(group, size);
       const f = await open(temp, 'r+'); try { await f.sync(); } finally { await f.close(); }
       await this.lock(group, async () => {
         await check(this.o.db.query);
@@ -284,17 +312,20 @@ export class HiveServer {
           await q('INSERT INTO packs (group_id, seq, size, member_id) VALUES ($1, $2, $3, $4)', [group, seq, size, me.id]);
         });
       });
-    } finally { await rm(temp, { force: true }); }
+      this.today.bytes.set(from, (this.today.bytes.get(from) ?? 0) + size);
+    } finally { this.uploads.delete(upload); await rm(temp, { force: true }); }
     this.toRoom(group, { type: 'pull' }, (p) => p.member !== me.id);
     void this.archive(group);
     return { seq };
   }
 
-  /** One group can't use up the space of all the others. */
-  private async room(group: string, size: number): Promise<void> {
+  /** One group can't use up the space of all the others, and one address can't fill many groups. */
+  private async room({ group, from }: { group: string; from: string }): Promise<void> {
     const used = (await this.o.db.query('SELECT coalesce(sum(size), 0) AS total, coalesce(sum(size) FILTER (WHERE group_id = $1), 0) AS mine FROM packs', [group]))[0]!;
-    if (Number(used.mine) + size > (this.o.maxGroupBytes ?? 500 * MB)) throw new Refuse(507, 'group storage full');
-    if (Number(used.total) + size > (this.o.maxTotalBytes ?? 4096 * MB)) throw new Refuse(507, 'full');
+    const coming = (which: (u: { group: string; from: string }) => boolean): number => [...this.uploads].reduce((n, u) => n + (which(u) ? u.size : 0), 0);
+    if ((this.today.bytes.get(from) ?? 0) + coming((u) => u.from === from) > (this.o.bytesPerDay ?? 1024 * MB)) throw new Refuse(429, 'enough sent today');
+    if (Number(used.mine) + coming((u) => u.group === group) > (this.o.maxGroupBytes ?? 500 * MB)) throw new Refuse(507, 'group storage full');
+    if (Number(used.total) + coming(() => true) > (this.o.maxTotalBytes ?? 4096 * MB)) throw new Refuse(507, 'full');
   }
 
   /** Frames of: number (4 bytes), length (4 bytes), data. */
@@ -362,6 +393,7 @@ export class HiveServer {
   }
 
   private async sweep(): Promise<void> {
+    for (const [group, room] of this.rooms) if (!room.peers.size && room.left < Date.now() - 86_400_000) this.rooms.delete(group);
     try { for (const { group_id } of await this.o.db.query('SELECT DISTINCT group_id FROM packs WHERE NOT archived')) await this.archive(group_id); } catch (e) { if (!this.closing) console.error('Sweep:', e instanceof Error ? e.message : e); }
   }
 
@@ -379,13 +411,13 @@ export class HiveServer {
 
   private async enter(group: string, me: Member, socket: WebSocket): Promise<void> {
     let room = this.rooms.get(group);
-    if (!room) this.rooms.set(group, room = { peers: new Map(), console: [] });
+    if (!room) this.rooms.set(group, room = { peers: new Map(), console: [], left: 0 });
     const here = room;
     if ([...here.peers.values()].filter((p) => p.member === me.id).length >= 5) { socket.close(4009); return; }
     const peer: Peer = { conn: randomBytes(6).toString('hex'), member: me.id, socket, status: null, tokens: 300, refilled: Date.now() };
     here.peers.set(peer.conn, peer);
     socket.on('error', () => socket.terminate());
-    socket.on('close', () => { here.peers.delete(peer.conn); this.presence(group); });
+    socket.on('close', () => { here.peers.delete(peer.conn); here.left = Date.now(); this.presence(group); });
     // Kept in order, and nothing is lost while the chat loads.
     let work: Promise<void> = Promise.resolve().then(async () => {
       const chat = (await this.o.db.query('SELECT member_id, data FROM chat WHERE group_id = $1 ORDER BY id DESC LIMIT $2', [group, CHAT_KEPT])).reverse();

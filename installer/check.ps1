@@ -81,6 +81,25 @@ if (!(Test-Path "$project\INSTRUCTIONS.md")) { throw 'The project was not set up
 
 Wait-For 'HiveMind to quit' { !(Test-Path $running) -and !(Engines) -and !(Get-Process HiveMind -ErrorAction SilentlyContinue) } | Out-Null
 Start-Sleep 2
+# Two broken releases: one whose window fails, one whose engine fails. The app has to go back to the last good one.
+$versions = "$env:USERPROFILE\.hivemind\updates\versions"
+foreach ($bad in '99.0.1', '99.0.2') {
+  Copy-Item "$versions\99.0.0" "$versions\$bad" -Recurse
+  $about = "$versions\$bad\package.json"
+  [IO.File]::WriteAllText($about, ([IO.File]::ReadAllText($about) -replace '99\.0\.0', $bad))
+}
+Set-Content "$versions\99.0.1\dist\cli.js" 'throw new Error("broken engine")'
+Set-Content "$versions\99.0.2\window.cjs" 'throw new Error("broken window")'
+Start-Process $link
+Wait-For 'the last good version' { (Test-Path $running) -and (Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match '99\.0\.0' }) } 60 | Out-Null
+$main = Wait-For 'its window' { Get-Process HiveMind -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'HiveMind' } | Select-Object -First 1 }
+$tries = Get-Content "$env:USERPROFILE\.hivemind\updates\tries.json" | ConvertFrom-Json
+if ($tries.'99.0.1' -lt 2 -or $tries.'99.0.2' -lt 2) { throw 'The broken versions were not tried and given up' }
+$main.CloseMainWindow() | Out-Null
+Wait-For 'HiveMind to quit' { !(Test-Path $running) -and !(Engines) -and !(Get-Process HiveMind -ErrorAction SilentlyContinue) } | Out-Null
+Start-Sleep 2
+'Went back from two broken updates'
+
 $p = Start-Process "$dir\uninstall.exe" '/S' -PassThru -Wait
 Wait-For 'removal' { !(Test-Path "$dir") -and !(Test-Path $link) } | Out-Null
 if (!(Test-Path "$project\index.html") -or !(Get-ChildItem "$env:USERPROFILE\.hivemind\history")) { throw 'Removing HiveMind touched the project' }

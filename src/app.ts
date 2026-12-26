@@ -163,7 +163,8 @@ export class HiveApp extends EventEmitter {
     await this.engine.exclusive(async () => { this.syncQueued = false; });
     if (this.running) return; // every run ends with a sync
     await this.engine.sync();
-    await this.refresh();
+    // Nobody waits for this one, so an error here would end the whole app.
+    await this.refresh().catch((e: unknown) => { if (this.engine.info.status !== 'error') this.engine.fail(e); });
   }
 
   private async refresh(): Promise<void> {
@@ -431,6 +432,8 @@ export class HiveApp extends EventEmitter {
       if (bytes.length > MAX_FILE_BYTES) throw new Error(`${name} is bigger than 50 MB.`);
       const path = await this.engine.exclusive(async () => {
         if (await this.engine.inMerge()) throw new Error('Settle the conflict first.');
+        // This Git command stops when paths are set to be literal.
+        if ((await this.engine.git.run(['check-ignore', '-q', '--', `files/${name}`], { allowFail: true, env: { GIT_LITERAL_PATHSPECS: '0' } })).code === 0) throw new Error(`${name} was not added. This project's .gitignore skips it, so nobody else would get it.`);
         try { return new FileTools(this.engine.folder).addNew(name, bytes); } catch (e) { throw new Error(`${name} was not added. ${errorText(e)}`); }
       });
       this.requestSync();
@@ -552,6 +555,12 @@ export class HiveApp extends EventEmitter {
     if (existsSync(file) && !lstatSync(file).isFile()) throw new Error('INSTRUCTIONS.md is not a normal file.');
     const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
     return { text, hash: createHash('sha256').update(text).digest('hex') };
+  }
+
+  async deleteGroup(): Promise<void> {
+    this.idle();
+    if (!this.relay) throw new Error('This project has no group.');
+    await this.engine.leaveGroup();
   }
 
   // ---- state for the page ---------------------------------------------------

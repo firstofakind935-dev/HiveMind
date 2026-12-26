@@ -172,6 +172,8 @@ export interface SetupCalls {
   openProject: { args: { folder: string }; result: null };
   forget: { args: { folder: string }; result: null };
   leave: { args: Record<string, never>; result: null };
+  /** Takes the open project's group off the server and goes back to the start page. */
+  deleteGroup: { args: Record<string, never>; result: null };
   checkUpdate: { args: Record<string, never>; result: null };
   installUpdate: { args: Record<string, never>; result: null };
   quit: { args: Record<string, never>; result: null };

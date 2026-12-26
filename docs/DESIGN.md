@@ -66,7 +66,9 @@ used through its official CLI and their own login, or an API key if they choose.
   join. Each member has their own login token and X25519 key pair, kept in `~/.hivemind/groups`, not in the project.
 - **One server for everybody.** The key text holds the group's id, its key and the owner's public key, and a server address only when it
   isn't the shared one. The app reads the shared address from `server/address.txt` on `main` and remembers the last one.
-  Starting a group is open to all, so the server limits space per group, total space and new groups per address.
+  Starting a group is open to all, so the server limits space per group, total space, and new groups and bytes per address and day. Uploads count from their first byte.
+- **Deleting a group** frees its space. The owner's folder becomes a project of its own again. When a project with more history than
+  one change can hold goes to a new group, it starts with one fresh commit; the old history stays under `refs/hivemind/old`.
 - **Removing someone** makes a new key, handed to each remaining member's key pair, and proven to come from the owner. Each new key
   also locks the one before it, so new members can read old changes. The removed person keeps what they had.
 - **What the server can see:** who is online, sizes, times and counts. It could also refuse to deliver, but not read or forge.

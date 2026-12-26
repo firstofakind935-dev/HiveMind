@@ -43,7 +43,7 @@ export function App() {
           </div>
           {side === 'changes' && <Changes state={state} run={run} />}
           {side === 'chat' && <Chat state={state} chat={chat} run={run} />}
-          {side === 'settings' && <Settings state={state} run={run} />}
+          {side === 'settings' && <Settings state={state} run={run} fail={setError} />}
           {/* Stays mounted, so unsaved text survives a look at another tab. */}
           <div hidden={side !== 'instructions'} className="keep"><Instructions state={state} run={run} /></div>
         </aside>
@@ -374,12 +374,12 @@ function Chat({ state, chat, run }: { state: AppState; chat: ChatMessage[]; run:
   );
 }
 
-function Settings({ state, run }: { state: AppState; run: Run }) {
+function Settings({ state, run, fail }: { state: AppState; run: Run; fail: (message: string) => void }) {
   const { settings } = state;
   const [cap, setCap] = useState(settings.budgetUsd === null ? '' : String(settings.budgetUsd));
   return (
     <div className="scroll settings">
-      {state.group && <Group group={state.group} run={run} />}
+      {state.group && <Group group={state.group} busy={state.aiRunning} run={run} fail={fail} />}
       {state.ais.map((a) => <AiAccess key={a.id} ai={a} busy={state.aiRunning} run={run} />)}
       <section>
         <h3>Spending on API keys</h3>
@@ -400,10 +400,11 @@ function Settings({ state, run }: { state: AppState; run: Run }) {
   );
 }
 
-function Group({ group, run }: { group: NonNullable<AppState['group']>; run: Run }) {
+function Group({ group, busy: working, run, fail }: { group: NonNullable<AppState['group']>; busy: boolean; run: Run; fail: (message: string) => void }) {
   const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const remove = async (id: string) => { setBusy(true); await run('removeMember', { id }); setBusy(false); setAsking(null); };
+  const erase = async () => { setBusy(true); await client.setupCall('deleteGroup', {}).catch((e: Error) => { fail(e.message); setBusy(false); }); };
   return (
     <section>
       <h3>People in this group</h3>
@@ -418,6 +419,8 @@ function Group({ group, run }: { group: NonNullable<AppState['group']>; run: Run
         ))}
       </ul>
       <p className="hint">The key locks your files before they leave this PC, and finds them again on another one. Anyone who has it can read everything, so send it only to people you trust.</p>
+      {group.owner && client.setup && asking !== 'group' && <button disabled={working} onClick={() => setAsking('group')}>Delete group</button>}
+      {asking === 'group' && <div className="sure"><p>This stops the group for everyone and frees its space on the server. The chat is deleted too. Everyone keeps the files they already have. Changes that someone hasn't received yet are lost to them.</p><div className="row"><button className="go" autoFocus disabled={busy} onClick={() => setAsking(null)}>Keep group</button><button disabled={busy || working} onClick={() => void erase()}>{busy ? 'Deleting' : 'Delete for everyone'}</button></div></div>}
     </section>
   );
 }

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { blockedReason, isProtected } from '../src/policy.js';
+import { blockedReason, isProtected, PRIVATE_READ_GLOBS } from '../src/policy.js';
 import { findCommand, scrub, showHidden } from '../src/util.js';
 import { checkRepoUrl } from '../src/sync.js';
 import { parseRecord } from '../src/records.js';
@@ -18,6 +18,14 @@ describe('policy', () => {
 
   it.each(['src/app.ts', 'CLAUDE.md', '.gitignore', 'environment.ts', 'docs/keys.md', 'id_rsa.pub', 'docs/CHANGES.md', 'café/ü.txt', 'a b.txt', '.github/workflows/ci.yml',
     '.hivemind/changes/2026-01-01T10-00-00Z-ana-0123456789ab.json'])('allows %j', (p) => expect(blockedReason(p)).toBeNull());
+
+  it('keeps Claude from reading the secrets that never sync', () => {
+    for (const p of ['.env', '.env.local', '.env-prod', '.env_local', 'prod.env', 'a/id_ed25519_sk', '.claude.json', '_netrc', '.gnupg/x', '.aws/credentials', 'a/tls.pem', '.npmrc']) {
+      expect(blockedReason(p), p).not.toBeNull();
+      expect(PRIVATE_READ_GLOBS.some((g) => posix.matchesGlob(p, g)), p).toBe(true);
+    }
+    expect(PRIVATE_READ_GLOBS.some((g) => posix.matchesGlob('src/environment.ts', g))).toBe(false);
+  });
 
   it('knows the instruction files', () => {
     for (const p of ['INSTRUCTIONS.md', 'claude.md', 'src/AGENTS.md', 'AGENTS.MD']) expect(isProtected(p)).toBe(true);

@@ -8,15 +8,15 @@ import type { HiveApp } from './app.js';
 import { Git } from './git.js';
 import { hivemindHome } from './keys.js';
 import { pickFolder } from './pick.js';
-import { isRelayInvite, readRelayInvite, Relay, serverAddress } from './relay.js';
+import { isRelayInvite, MAX_SEND, readRelayInvite, Relay, serverAddress } from './relay.js';
 import { lanAddresses, openSession, type Session, type Start } from './session.js';
 import type { SetupCalls, SetupPlan, SetupState } from './shared/types.js';
 import { StateStore } from './state.js';
-import { checkRepoUrl, sameRepo } from './sync.js';
+import { checkRepoUrl, sameRepo, unsentBytes } from './sync.js';
 import { errorText, findCommand, isInside, newId, oneLine, scrub } from './util.js';
 
 interface Saved { name: string; projects: { folder: string; bind: string | null }[] }
-interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void; updater?: Updater; restart?: () => void }
+interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void; updater?: Updater; restart?: () => void; /** Tests lower this. */ maxSend?: number }
 
 const CLOUD = /^(onedrive|dropbox|google drive|googledrive|my drive|icloud ?drive|mobile documents|cloudstorage|box)\b/i;
 const BIG_FOLDERS = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos', 'movies', 'library', 'appdata', 'applications', 'public'];
@@ -142,6 +142,12 @@ export class Setup extends EventEmitter {
       await this.closeSession();
       return null;
     },
+    deleteGroup: async () => {
+      if (!this.session) throw new Error('Open the project first.');
+      await this.session.app.deleteGroup();
+      await this.closeSession();
+      return null;
+    },
     checkUpdate: async () => { this.free(); await this.options.updater?.check(false); return null; },
     installUpdate: async () => {
       this.free();
@@ -223,9 +229,12 @@ export class Setup extends EventEmitter {
     const mine = origin !== '' && isAbsolute(origin);
     if (plan.mode === 'share' && plan.via === 'server') {
       if (origin && !mine) throw new Error(`This folder already uses another repo: ${scrub(origin)}`);
+      const tooLong = hasGit && await unsentBytes(git, null) > (this.options.maxSend ?? MAX_SEND);
+      if (tooLong) warnings.push('This project has too much history to share. Friends get the files as they are now. The old versions stay on this PC.');
       return async () => {
         const relay = await Relay.create(plan.server!, plan.adminCode!, known?.userId ?? newId(8), name, this.home);
         if (plan.server) this.saveServer(plan.server, plan.adminCode!);
+        if (tooLong) await this.startFresh(git);
         // The history on this PC stays as a copy. Everything goes to the group with the first sync.
         if (origin) await this.pointTo(git, relay.url);
         return { as: 'relay', role: 'host', folder, name, relay };
@@ -269,6 +278,14 @@ export class Setup extends EventEmitter {
     if (seen.stdout.toString('utf8').trim()) throw new Error('That repo already has files. Make a new, empty one.');
     await this.pointTo(git, repo);
     return repo;
+  }
+
+  /** The next sync saves all files as one new start. The old history stays under refs/hivemind/old. */
+  private async startFresh(git: Git): Promise<void> {
+    if (await git.sha('MERGE_HEAD')) throw new Error('Settle the conflict first.');
+    await git.run(['update-ref', `refs/hivemind/old/${Date.now()}`, 'HEAD']);
+    await git.run(['update-ref', '-d', 'HEAD']);
+    await git.run(['read-tree', '--empty']);
   }
 
   private async pointTo(git: Git, repo: string): Promise<void> {
