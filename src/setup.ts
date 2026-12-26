@@ -245,7 +245,7 @@ export class Setup extends EventEmitter {
         const files = (await git.list(['ls-files', '-z', '-s'])).map((line) => ({ mode: line.slice(0, 6), path: line.slice(line.indexOf('\t') + 1) }));
         let size = 0;
         for (const { mode, path } of files.sort((a, b) => Number(ignored.has(b.path)) - Number(ignored.has(a.path)))) {
-          const st = lstatSync(join(folder, path), { throwIfNoEntry: false });
+          let st; try { st = lstatSync(join(folder, path)); } catch { /* gone, or its folder is a file now */ }
           const bytes = st?.size ?? 0;
           const canSync = st?.isFile() && mode.startsWith('100') && !blockedReason(path);
           const fits = canSync && bytes <= MAX_FILE_BYTES;

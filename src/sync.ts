@@ -480,6 +480,12 @@ export class SyncEngine extends EventEmitter {
 
   async inMerge(): Promise<boolean> { return existsSync(join(dirname(this.store.dir), 'MERGE_HEAD')); }
 
+  /** A sync saves nothing during a conflict, so Git has no copy of what I changed in other files since then. */
+  async editedInConflict(): Promise<boolean> {
+    const open = await this.unmerged();
+    return (await this.git.list(['ls-files', '-z', '-m', '-d', '-o', '--exclude-standard'])).some((p) => !open.has(p) && !this.localProblem(p, new Map()));
+  }
+
   private async unmerged(): Promise<Map<string, Map<number, string>>> {
     const map = new Map<string, Map<number, string>>();
     for (const line of await this.git.list(['ls-files', '-u', '-z'])) {

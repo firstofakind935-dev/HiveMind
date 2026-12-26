@@ -404,6 +404,16 @@ describe('HiveMind server', () => {
     expect(again.app.console.some((e) => /Settle this conflict yourself/.test(e.text))).toBe(true);
   }, 60_000);
 
+  it('does not let the AI settle a conflict while other files changed', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url); const { engine, app } = a.s; const dir = w.dir('a');
+    const b = await guest(w.root, (await app.calls.getInvite({})).invite, 'ben');
+    await engine.exclusive(async () => { put(w.root, 'a/shop.txt', 'ana\n'); put(w.root, 'ben/shop.txt', 'ben\n'); await b.s.engine.sync(); });
+    await engine.sync(); await until(() => !!app.state().conflict, 'conflict'); expect(engine.waiting).toBe(false);
+    const settle = async (text: string) => { await app.calls.prompt({ text, fixConflict: true }); await until(() => !app.state().aiRunning, 'run'); };
+    put(w.root, 'a/late.txt', 'mine'); await settle('delete late.txt'); expect(get(dir, 'late.txt')).toBe('mine');
+    rmSync(join(dir, 'late.txt')); await settle('write shop.txt both'); expect(get(dir, 'shop.txt').trim()).toBe('both');
+  }, 60_000);
+
   it('does not undo a delete that is too big to send again', async () => {
     const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const a = await host(w.root, srv.url); const dir = w.dir('a'); const { engine } = a.s; a.relay.maxSend = 240_000;
     const all = [0, 1, 2, 3, 4, 5].map((i) => join(dir, `pic${i}.bin`)); for (const f of all) writeFileSync(f, randomBytes(48_000)); for (let i = 0; i < 3; i++) await engine.sync();
@@ -413,10 +423,12 @@ describe('HiveMind server', () => {
   }, 60_000);
 
   it('sees too much history when Git stored files as differences to another branch', async () => {
-    const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const dir = w.dir('Old'); put(w.root, 'Old/keep.txt', 'k'); sh(dir, 'init', '-q', '-b', 'main');
+    const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const dir = w.dir('Old'); put(w.root, 'Old/lib/a.txt', 'k'); sh(dir, 'init', '-q', '-b', 'main');
     const parts = Array.from({ length: 8 }, () => randomBytes(47_000)); const save = (extra: number) => { parts.forEach((p, i) => writeFileSync(join(dir, `f${i}.bin`), Buffer.concat([p, randomBytes(extra)]))); sh(dir, 'add', '-A'); sh(dir, 'commit', '-qm', `v${extra}`); };
     save(0); sh(dir, 'checkout', '-q', '-b', 'dev'); save(1000); sh(dir, 'checkout', '-q', 'main'); sh(dir, 'gc', '-q');
     expect(Number(sh(dir, 'rev-list', '--disk-usage', '--objects', 'HEAD'))).toBeLessThan(240_000);
+    // A folder that Git knows is a file now.
+    rmSync(join(dir, 'lib'), { recursive: true }); put(w.root, 'Old/lib', 'x');
     const a = sharer(w, srv.url, dir); await a.share(); expect(a.s.state().ask!.lines.join()).toMatch(/too much history/);
   });
 
