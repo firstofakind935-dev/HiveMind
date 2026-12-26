@@ -352,15 +352,32 @@ describe('HiveMind server', () => {
   });
 
   it('starts fresh when the history is too big for a new group', async () => {
-    const w = world(); const srv = await serve(w.root); const dir = w.dir('Old'); put(w.root, 'Old/keep.txt', 'k');
-    sh(dir, 'init', '-q', '-b', 'main');
-    for (let i = 0; i < 6; i++) { writeFileSync(join(dir, 'v.bin'), randomBytes(45_000)); sh(dir, 'add', '-A'); sh(dir, 'commit', '-qm', `v${i}`); }
-    const before = sh(dir, 'rev-parse', 'HEAD'); const s = new Setup({ adapters: [fake], home: w.dir('ha'), pick: async () => dir, maxSend: 240_000 }); cleanup.push(() => s.close());
-    await s.calls.chooseFolder({ mode: 'share', via: 'server', name: 'Ana', server: srv.url, adminCode: ADMIN });
-    expect(s.state().ask!.lines.join()).toMatch(/too much history/); await s.calls.answer({ yes: true });
-    await until(() => s.app?.state().sync.status === 'idle' && s.app.state().sync.unpushed === 0 && s.app.state().sync.lastSync !== null, 'sync');
+    const w = world(); const srv = await serve(w.root); const dir = long(w); const before = sh(dir, 'rev-parse', 'HEAD'); const a = sharer(w, srv.url, dir);
+    await a.share(); expect(a.s.state().ask!.lines.join()).toMatch(/too much history/); await a.s.calls.answer({ yes: true }); await a.synced();
     expect(sh(dir, 'rev-list', '--count', 'HEAD')).toBe('2'); expect(sh(dir, 'for-each-ref', '--format=%(objectname)', 'refs/hivemind/old')).toBe(before);
     expect(get(dir, 'keep.txt')).toBe('k');
+  }, 60_000);
+
+  it('keeps syncing after a fresh start with a file that is too big', async () => {
+    const w = world(); const srv = await serve(w.root); const dir = long(w); put(w.root, 'Old/.gitignore', 'dist/\n'); put(w.root, 'Old/dist/app.js', 'x');
+    writeFileSync(join(dir, 'dist/big.bin'), Buffer.alloc(51 * 1024 * 1024)); sh(dir, 'add', '-A'); sh(dir, 'add', '-f', 'dist'); sh(dir, 'commit', '-qm', 'big');
+    const a = sharer(w, srv.url, dir); await a.share(); expect(a.s.state().ask!.lines.join()).toMatch(/dist\/big.bin is bigger/); await a.s.calls.answer({ yes: true }); await a.synced();
+    const { engine } = a.s.app!; const saved = sh(dir, 'rev-list', '--count', 'HEAD'); await engine.sync(); expect(sh(dir, 'rev-list', '--count', 'HEAD')).toBe(saved);
+    const b = await guest(w.root, (await a.s.app!.calls.getInvite({})).invite, 'ben'); expect(has(w.dir('ben'), 'dist/app.js')).toBe(true);
+    put(w.root, 'ben/new.txt', 'hi'); await b.s.engine.sync(); await engine.sync(); expect(get(dir, 'new.txt')).toBe('hi'); expect(existsSync(join(dir, 'dist/big.bin'))).toBe(true);
+  }, 60_000);
+
+  it('keeps each step small enough when Git stored files as differences to old ones', async () => {
+    const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const a = await host(w.root, srv.url); const dir = w.dir('a'); const { engine } = a.s; a.relay.maxSend = 240_000;
+    const parts = Array.from({ length: 12 }, () => randomBytes(47_000)); const save = (extra: number) => parts.forEach((p, i) => writeFileSync(join(dir, `f${i}.bin`), Buffer.concat([p, randomBytes(extra)])));
+    // History that is on this PC but was never sent.
+    await engine.exclusive(async () => {
+      const keep = (name: string) => { sh(dir, 'add', '-A'); sh(dir, 'update-ref', `refs/hivemind/old/${name}`, sh(dir, 'commit-tree', sh(dir, 'write-tree'), '-m', name)); };
+      save(1000); keep('1'); save(0); keep('2'); sh(dir, 'read-tree', 'HEAD'); sh(dir, 'gc', '-q');
+    });
+    const push = a.relay.push.bind(a.relay); a.relay.push = () => Promise.reject(new Error('offline')); for (let i = 0; i < 3; i++) await engine.sync();
+    a.relay.push = push; for (let i = 0; i < 3; i++) await engine.sync();
+    expect(engine.info).toMatchObject({ status: 'idle', unpushed: 0, skipped: [] });
   }, 60_000);
 
   it('forgets the AI output of a group that is long offline', async () => {

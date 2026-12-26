@@ -1,6 +1,6 @@
 import type { Updater } from './update.js';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import type { AiAdapter } from './adapters/types.js';
@@ -8,12 +8,12 @@ import type { HiveApp } from './app.js';
 import { Git } from './git.js';
 import { hivemindHome } from './keys.js';
 import { pickFolder } from './pick.js';
-import { blockedReason } from './policy.js';
+import { blockedReason, MAX_FILE_BYTES } from './policy.js';
 import { isRelayInvite, MAX_SEND, readRelayInvite, Relay, serverAddress } from './relay.js';
 import { lanAddresses, openSession, type Session, type Start } from './session.js';
 import type { SetupCalls, SetupPlan, SetupState } from './shared/types.js';
 import { StateStore } from './state.js';
-import { checkRepoUrl, EMPTY_TREE, sameRepo, unsentBytes } from './sync.js';
+import { checkRepoUrl, sameRepo } from './sync.js';
 import { errorText, findCommand, isInside, newId, oneLine, scrub } from './util.js';
 
 interface Saved { name: string; projects: { folder: string; bind: string | null }[] }
@@ -230,18 +230,29 @@ export class Setup extends EventEmitter {
     const mine = origin !== '' && isAbsolute(origin);
     if (plan.mode === 'share' && plan.via === 'server') {
       if (origin && !mine) throw new Error(`This folder already uses another repo: ${scrub(origin)}`);
-      const tooLong = hasGit && await unsentBytes(git, null) > (this.options.maxSend ?? MAX_SEND);
+      const max = this.options.maxSend ?? MAX_SEND;
+      const tooLong = hasGit && await git.sha('HEAD') !== null && Number(await git.text(['rev-list', '--disk-usage', '--objects', 'HEAD'])) > max;
+      // Files that .gitignore skips but Git has anyway. After a fresh start nothing else would find them.
+      const kept: string[] = [];
       if (tooLong) {
         // Checked before there is a group, and before anything in the folder changes.
         const at = await git.text(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFail: true });
         if (!at || (known?.branch && at !== known.branch)) throw new Error(`This folder is on another Git branch. Switch to "${known?.branch || 'main'}" and try again.`);
         if (await git.sha('MERGE_HEAD')) throw new Error('Settle the conflict first.');
+        let size = 0;
+        for (const path of await git.list(['ls-files', '-z', '-c', '-i', '--exclude-standard'])) {
+          const st = lstatSync(join(folder, path), { throwIfNoEntry: false });
+          if (!st?.isFile() || blockedReason(path)) continue;
+          if (st.size > MAX_FILE_BYTES) warnings.push(`${path} is bigger than 50 MB, so friends don't get it.`);
+          else { kept.push(path); size += st.size; }
+        }
+        if (size > max) throw new Error('This project has too many big files that .gitignore skips but Git has. Take them out of Git, then try again.');
       }
       if (tooLong) warnings.push('This project has too much history to share. Friends get the files as they are now. The old versions stay on this PC.');
       return async () => {
         const relay = await Relay.create(plan.server!, plan.adminCode!, known?.userId ?? newId(8), name, this.home);
         if (plan.server) this.saveServer(plan.server, plan.adminCode!);
-        if (tooLong) await this.startFresh(new Git(folder, { name, email: `${relay.member}@hivemind.invalid` }));
+        if (tooLong) await this.startFresh(new Git(folder, { name, email: `${relay.member}@hivemind.invalid` }), kept);
         // The history on this PC stays as a copy. Everything goes to the group with the first sync.
         if (origin) await this.pointTo(git, relay.url);
         return { as: 'relay', role: 'host', folder, name, relay };
@@ -288,14 +299,12 @@ export class Setup extends EventEmitter {
   }
 
   /** The next sync saves all files as one new start. The old history stays under refs/hivemind/old. */
-  private async startFresh(git: Git): Promise<void> {
-    // Files that .gitignore skips but Git had anyway stay in the project. Marked only, so the size limit still counts for them.
-    const kept = (await git.list(['ls-files', '-z', '-c', '-i', '--exclude-standard'])).filter((p) => !blockedReason(p) && existsSync(join(git.folder, p)));
-    const start = await git.text(['commit-tree', EMPTY_TREE, '-m', 'Start']);
+  private async startFresh(git: Git, kept: string[]): Promise<void> {
+    await git.run(['read-tree', '--empty']);
+    if (kept.length) await git.run(['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: kept.join('\0') });
+    const start = await git.text(['commit-tree', await git.text(['write-tree']), '-m', 'Start']);
     await git.run(['update-ref', `refs/hivemind/old/${Date.now()}`, 'HEAD']);
     await git.run(['update-ref', 'HEAD', start]);
-    await git.run(['read-tree', '--empty']);
-    if (kept.length) await git.run(['add', '-f', '-N', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: kept.join('\0') });
   }
 
   private async pointTo(git: Git, repo: string): Promise<void> {

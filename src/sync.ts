@@ -11,7 +11,7 @@ import { AI_NOTE, INSTRUCTIONS, scaffold } from './scaffold.js';
 import { StateStore } from './state.js';
 import { errorText, oneLine, showHidden } from './util.js';
 
-export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MARKERS = /^(<{7}|>{7}) /m;
 const SHOW_LIMIT = 200_000;
 
@@ -229,6 +229,7 @@ export class SyncEngine extends EventEmitter {
     const skipped: SyncInfo['skipped'] = [];
     const add: string[] = [];
     // The server takes only so much at once, so the rest waits for the next sync. Files the team already has go first.
+    // shortcut: files staged or saved by hand with Git are not held back, so more than 250 MB of those still gets stuck.
     let left = this.relay && candidates.size ? this.relay.maxSend - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
     const known = new Set(tracked.values());
     for (const path of [...candidates].sort((a, b) => Number(known.has(b)) - Number(known.has(a)))) {
@@ -672,10 +673,12 @@ const normalizeUrl = (url: string): string => url.trim().replace(/\\/g, '/').rep
 
 const relayless = (relay: Relay | null, text: string, own: string): string => (relay ? own : text);
 
-/** How much history the others don't have yet. */
-export async function unsentBytes(git: Git, sent: string | null): Promise<number> {
+/** The full size of everything the others don't have yet. Git may store less, as a difference to something that is not sent. */
+async function unsentBytes(git: Git, sent: string | null): Promise<number> {
   if (!(await git.sha('HEAD'))) return 0;
-  return Number(await git.text(['rev-list', '--disk-usage', '--objects', 'HEAD', ...(sent ? [`^${sent}`] : [])]));
+  const ids = await git.text(['rev-list', '--objects', '--no-object-names', 'HEAD', ...(sent ? [`^${sent}`] : [])]);
+  if (!ids) return 0;
+  return (await git.text(['cat-file', '--batch-check=%(objectsize)'], { input: `${ids}\n` })).split('\n').reduce((n, size) => n + Number(size), 0);
 }
 
 async function localBranch(git: Git): Promise<string | null> {
