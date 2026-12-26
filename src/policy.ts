@@ -9,7 +9,8 @@ const BLOCKED_NAMES = new Set([
   '.netrc', '_netrc', '.npmrc', '.pypirc', '.git-credentials',
   'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ecdsa_sk', 'id_ed25519_sk',
 ]);
-const BLOCKED_KEY_FILE = /\.(pem|key|p12|pfx|ppk|jks|keystore|kdbx)$/;
+const KEY_ENDINGS = ['pem', 'key', 'p12', 'pfx', 'ppk', 'jks', 'keystore', 'kdbx'];
+const BLOCKED_KEY_FILE = new RegExp(`\\.(${KEY_ENDINGS.join('|')})$`);
 const BLOCKED_ENV = /^\.env($|[^a-z0-9]|rc$)|\.env$/;
 /** Windows short names such as CLAUDE~1 can point at a blocked folder. */
 const SHORT_NAME = /^[^~]{1,6}~\d+(\.|$)/;
@@ -62,9 +63,9 @@ export function isProtected(path: string): boolean {
   return name === 'claude.md' || name === 'agents.md';
 }
 
-/** Read rules for Claude Code, so secrets on this PC don't end up in the shared console. */
+/** Read rules for Claude Code, so secrets on this PC don't end up in the shared console. Made from the lists above. */
 export const PRIVATE_READ_GLOBS = [
-  '**/.env', '**/.env.*', '**/.envrc', '**/*.env', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx', '**/*.ppk', '**/*.jks',
-  '**/*.keystore', '**/*.kdbx', '**/id_rsa', '**/id_dsa', '**/id_ecdsa', '**/id_ed25519', '**/.npmrc', '**/.netrc',
-  '**/.pypirc', '**/.git-credentials', '**/.mcp.json', '**/.claude/**', '**/.codex/**', '**/.ssh/**', '**/.aws/**', '**/.git/**',
+  '**/.env*', '**/*.env',
+  ...KEY_ENDINGS.map((e) => `**/*.${e}`), ...[...BLOCKED_NAMES].map((n) => `**/${n}`),
+  ...[...BLOCKED_DIRS].filter((d) => d !== 'node_modules').map((d) => `**/${d}/**`),
 ];

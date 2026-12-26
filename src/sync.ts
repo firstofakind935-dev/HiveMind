@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, rmSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, basename, dirname, join, resolve } from 'node:path';
 import type { Approval, ChangeRecord, ConflictFile, SyncInfo, SyncStatus } from './shared/types.js';
 import { Git, GitError } from './git.js';
@@ -124,6 +124,8 @@ export class SyncEngine extends EventEmitter {
     return next;
   }
 
+  fail(e: unknown): void { this.setStatus('error', errorText(e)); }
+
   private setStatus(status: SyncStatus, message = ''): void {
     this.info = { ...this.info, status, message };
     this.emit('change');
@@ -136,9 +138,10 @@ export class SyncEngine extends EventEmitter {
 
   private async syncNow(): Promise<SyncStatus> {
     try {
+      if (!existsSync(this.folder)) throw new Error('The project folder is gone. Did it move, or get a new name? Put it back, or wait a minute and open it again from its new place.');
       if (await this.inMerge()) { this.setStatus('conflict', 'Two people changed the same lines.'); return 'conflict'; }
       this.setStatus('syncing');
-      await this.commitManual();
+      try { await this.commitManual(); } catch (e) { this.setWaiting(true); throw e; }
       const result = await this.exchange();
       if (await this.git.sha('HEAD')) buildChangesFile(this.folder, readRecords(this.folder));
       await this.countUnpushed();
@@ -147,7 +150,7 @@ export class SyncEngine extends EventEmitter {
       return result;
     } catch (e) {
       await this.countUnpushed().catch(() => undefined);
-      this.setStatus('error', errorText(e));
+      this.fail(e);
       return 'error';
     }
   }
@@ -219,19 +222,34 @@ export class SyncEngine extends EventEmitter {
 
   // ---- saving local work ----------------------------------------------------
 
+  /** Some of my files are not saved yet, so Git has no copy of them. Kept in the state, because a restart must not forget it. */
+  get waiting(): boolean { return this.store.data.waiting; }
+  private setWaiting(waiting: boolean): void { if (waiting !== this.waiting) this.store.update({ waiting }); }
+
   /** Stages every file that may sync. Returns the staged paths. */
-  private async stage(): Promise<string[]> {
+  private async stage(run = false): Promise<string[]> {
     const candidates = new Set(await this.git.list(['ls-files', '-z', '-m', '-d', '-o', '--exclude-standard']));
     const tracked = new Map((candidates.size ? await this.git.list(['ls-files', '-z']) : []).map((p) => [foldPath(p), p]));
     const skipped: SyncInfo['skipped'] = [];
     const add: string[] = [];
-    for (const path of candidates) {
-      const reason = this.localProblem(path, tracked);
-      if (reason) skipped.push({ path, reason });
-      else { add.push(path); tracked.set(foldPath(path), path); }
+    // The server takes only so much at once, so the rest waits for the next sync.
+    // Files the team already has go first, then small ones, so code and text rarely wait.
+    // shortcut: files staged or saved by hand with Git are not held back, so more than 250 MB of those still gets stuck.
+    // Small steps, so one also gets through on a slow line before the time is up. What an AI did stays together if it can.
+    let left = this.relay && candidates.size ? Math.min(this.relay.maxSend, run ? Infinity : 64 * 1024 * 1024) - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
+    const known = new Set(tracked.values());
+    let waiting = false;
+    const files = [...candidates].map((path) => ({ path, size: this.sizeOf(path) }));
+    for (const { path, size } of files.sort((a, b) => Number(known.has(b.path)) - Number(known.has(a.path)) || a.size - b.size)) {
+      const problem = this.localProblem(path, tracked);
+      const waits = !problem && size > 0 && size > left;
+      if (waits) waiting = true;
+      if (problem || waits) skipped.push({ path, reason: problem ?? 'waits until the changes before it are sent' });
+      else { add.push(path); tracked.set(foldPath(path), path); left -= size; }
     }
     this.info.skipped = skipped.slice(0, 100);
     if (add.length) await this.git.run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: add.join('\0') });
+    this.setWaiting(waiting);
     // The user may have staged something by hand.
     const range = (await this.git.sha('HEAD')) ?? EMPTY_TREE;
     const staged = parseRaw(await this.git.list(['diff-index', '--cached', '--raw', '-z', '--no-renames', '--abbrev=40', range]));
@@ -244,6 +262,8 @@ export class SyncEngine extends EventEmitter {
     const badPaths = new Set(bad.map((e) => e.path));
     return staged.map((e) => e.path).filter((p) => !badPaths.has(p));
   }
+
+  private sizeOf(path: string): number { try { return lstatSync(join(this.folder, path)).size; } catch { return 0; /* deleted */ } }
 
   private localProblem(path: string, tracked: Map<string, string>): string | null {
     if (path.endsWith('/')) return 'it is a separate Git repo';
@@ -278,16 +298,22 @@ export class SyncEngine extends EventEmitter {
 
   private async commitWith(record: ChangeRecord, extra: string[] = []): Promise<void> {
     writeRecord(this.folder, record);
-    await this.git.run(['add', '--', recordPath(record.id)]);
     const author = record.ai ? `${record.user}/${record.ai}` : record.user;
-    await this.git.run(['commit', '-q', ...extra, '-F', '-', '--cleanup=verbatim'], { input: `[${author}] ${oneLine(record.summary, 90) || record.kind}\n` });
+    try {
+      await this.git.run(['add', '--', recordPath(record.id)]);
+      await this.git.run(['commit', '-q', ...extra, '-F', '-', '--cleanup=verbatim'], { input: `[${author}] ${oneLine(record.summary, 90) || record.kind}\n` });
+    } catch (e) {
+      // The next sync saves the files with a new record. Two records in one commit can't be undone.
+      rmSync(join(this.folder, recordPath(record.id)), { force: true });
+      throw e;
+    }
     buildChangesFile(this.folder, readRecords(this.folder));
   }
 
   /** Saves what an AI run did, as one commit with its record. */
   commitRun(record: Omit<ChangeRecord, 'id' | 'time' | 'files'>): Promise<ChangeRecord | null> {
     return this.exclusive(async () => {
-      const files = (await this.stage()).filter((p) => !p.startsWith(RECORD_DIR + '/'));
+      const files = (await this.stage(true)).filter((p) => !p.startsWith(RECORD_DIR + '/'));
       if (!files.length && record.status === 'failed') return null;
       const full = newRecord({ ...record, files: files.slice(0, 1000) });
       await this.commitWith(full);
@@ -338,7 +364,7 @@ export class SyncEngine extends EventEmitter {
     if (this.approval) { this.info.message = 'Instruction files changed. Look at them before they come in.'; return 'approval'; }
 
     const inWay = await this.untrackedInWay(head, remote);
-    if (inWay) { this.info.message = `${inWay} is on your PC but not synced, and a teammate added a file with that name. Rename yours, then sync again.`; return 'blocked'; }
+    if (inWay) { this.info.message = `${inWay} is on your PC but not synced yet, and a teammate changed or added a file with that name. Rename yours, then sync again.`; return 'blocked'; }
 
     if (!head) {
       await this.git.run(['reset', '-q', '--hard', remote]);
@@ -412,10 +438,16 @@ export class SyncEngine extends EventEmitter {
     }
   }
 
-  /** Git would silently replace ignored files, so look first. */
+  /** Git would silently replace ignored files, and refuses to merge over a file that still waits to be saved. So look first. */
   private async untrackedInWay(head: string | null, remote: string): Promise<string | null> {
     const mine = new Set((head ? await this.git.list(['ls-files', '-z']) : []).map(foldPath));
     const base = head ? (await this.git.text(['merge-base', head, remote], { allowFail: true })).split('\n')[0] || EMPTY_TREE : EMPTY_TREE;
+    const unsaved = head ? await this.git.list(['ls-files', '-z', '-m']) : [];
+    if (unsaved.length) {
+      const theirs = new Set(await this.git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, remote]));
+      const both = unsaved.find((p) => theirs.has(p));
+      if (both) return both;
+    }
     for (const path of await this.git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=A', base, remote])) {
       if (mine.has(foldPath(path))) continue;
       const parts = path.split('/');
@@ -433,6 +465,17 @@ export class SyncEngine extends EventEmitter {
     return null;
   }
 
+  /** Deletes the group, and makes this a project of its own again. */
+  leaveGroup(): Promise<void> {
+    return this.exclusive(async () => {
+      if (await this.inMerge()) throw new Error('Settle the conflict first.');
+      await this.relay!.erase();
+      this.store.update({ relay: null });
+      await this.git.run(['remote', 'remove', 'origin']);
+      await this.git.run(['update-ref', '-d', this.remoteRef]);
+    });
+  }
+
   // ---- conflicts ------------------------------------------------------------
 
   async projectName(): Promise<string> {
@@ -442,6 +485,12 @@ export class SyncEngine extends EventEmitter {
   }
 
   async inMerge(): Promise<boolean> { return existsSync(join(dirname(this.store.dir), 'MERGE_HEAD')); }
+
+  /** A sync saves nothing during a conflict, so Git has no copy of what I changed in other files since then. */
+  async editedInConflict(): Promise<boolean> {
+    const open = await this.unmerged();
+    return (await this.git.list(['ls-files', '-z', '-m', '-d', '-o', '--exclude-standard'])).some((p) => !open.has(p) && !this.localProblem(p, new Map()));
+  }
 
   private async unmerged(): Promise<Map<string, Map<number, string>>> {
     const map = new Map<string, Map<number, string>>();
@@ -540,7 +589,10 @@ export class SyncEngine extends EventEmitter {
     if (blockedReason(recordPath(id))) return null;
     const commit = await this.git.text(['log', '--no-merges', '--diff-filter=A', '-1', '--format=%H', 'HEAD', '--', recordPath(id)], { allowFail: true });
     if (!commit) return null;
-    const files = (await this.git.list(['diff-tree', '--root', '-r', '-z', '--name-only', '--no-commit-id', '--no-renames', commit])).filter((p) => !p.startsWith(RECORD_DIR + '/'));
+    const all = await this.git.list(['diff-tree', '--root', '-r', '-z', '--name-only', '--no-commit-id', '--no-renames', commit]);
+    const files = all.filter((p) => !p.startsWith(RECORD_DIR + '/'));
+    // A fresh start saves old records together with the whole project. Undoing one of them would take everything away.
+    if (all.length - files.length > 1) return null;
     return { commit, files };
   }
 
@@ -576,6 +628,8 @@ export class SyncEngine extends EventEmitter {
       const staged = parseRaw(await this.git.list(['diff-index', '--cached', '--raw', '-z', '--no-renames', '--abbrev=40', 'HEAD']));
       if (!staged.length) return cancel('This change is already undone.');
       if (staged.some((e) => e.mode !== '000000' && entryProblem(e.mode, e.path))) return cancel('Undo would bring back a file that must not sync.');
+      const size = staged.reduce((n, e) => n + this.sizeOf(e.path), 0);
+      if (this.relay && size > this.relay.maxSend - await unsentBytes(this.git, await this.git.sha(this.remoteRef))) return cancel('This would bring back more than the server takes at once. Nothing was changed.');
       const { name, userId } = this.store.data;
       await this.commitWith(newRecord({
         user: name, userId, kind: 'undo', ai: null, prompt: null, status: 'done',
@@ -643,6 +697,14 @@ export const sameRepo = (a: string, b: string): boolean => normalizeUrl(a) === n
 const normalizeUrl = (url: string): string => url.trim().replace(/\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '');
 
 const relayless = (relay: Relay | null, text: string, own: string): string => (relay ? own : text);
+
+/** The full size of everything the others don't have yet. Git may store less, as a difference to something that is not sent. */
+async function unsentBytes(git: Git, sent: string | null): Promise<number> {
+  if (!(await git.sha('HEAD'))) return 0;
+  const ids = await git.text(['rev-list', '--objects', '--no-object-names', 'HEAD', ...(sent ? [`^${sent}`] : [])]);
+  if (!ids) return 0;
+  return (await git.text(['cat-file', '--batch-check=%(objectsize)'], { input: `${ids}\n` })).split('\n').reduce((n, size) => n + Number(size), 0);
+}
 
 async function localBranch(git: Git): Promise<string | null> {
   const local = await git.text(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFail: true });

@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Access, AiId, AiNote, AiUsage, KeySpend } from './shared/types.js';
 import { newId } from './util.js';
@@ -15,6 +15,8 @@ export interface LocalState {
   /** Accepted instruction files, as path:blob. */
   trusted: string[];
   conflictFiles: string[];
+  /** Some of my files are not saved in Git yet. */
+  waiting: boolean;
   sessions: Partial<Record<AiId, string>>;
   ai: AiId | null;
   access: Partial<Record<AiId, Access>>;
@@ -41,7 +43,7 @@ export class StateStore {
     this.dir = join(gitDir, 'hivemind');
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const fresh: LocalState = {
-      userId, name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
+      userId, name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [], waiting: false,
       sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null, relay: null,
     };
     let saved: Partial<LocalState> = {};
@@ -69,11 +71,14 @@ export class StateStore {
         const fd = openSync(file, 'wx');
         writeFileSync(fd, String(process.pid));
         closeSync(fd);
-        return () => rmSync(file, { force: true });
+        // A crash leaves the file behind, and another program may get our number. So we also show that we are alive.
+        const beat = setInterval(() => { try { utimesSync(file, new Date(), new Date()); } catch { /* the folder is gone */ } }, 10_000);
+        beat.unref();
+        return () => { clearInterval(beat); rmSync(file, { force: true }); };
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
         const pid = Number(readFileSync(file, 'utf8'));
-        if (isAlive(pid)) throw new Error('HiveMind is already open for this folder.');
+        if (isAlive(pid) && Math.abs(Date.now() - statSync(file).mtimeMs) < 60_000) throw new Error('HiveMind is already open for this folder.');
         rmSync(file, { force: true });
       }
     }

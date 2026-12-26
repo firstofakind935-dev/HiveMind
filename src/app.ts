@@ -124,7 +124,10 @@ export class HiveApp extends EventEmitter {
       this.live.on('chatHistory', (messages: ChatMessage[]) => { this.chat.splice(0, this.chat.length, ...messages); this.emit('chatReset'); });
       this.live.on('chat', (m: ChatMessage) => { this.chat.push(m); if (this.chat.length > MAX_CONSOLE) this.chat.shift(); this.emit('chat', m); });
       // A note only waits here. My AI sees it if it is already working, or when I next prompt it.
-      this.live.on('note', (n: AiNote) => { if (this.store.data.notes) { this.store.update({ inbox: [...this.store.data.inbox, n].slice(-MAX_INBOX) }); this.changed(); } });
+      this.live.on('note', (n: AiNote) => {
+        if (!this.store.data.notes) return;
+        try { this.store.update({ inbox: [...this.store.data.inbox, n].slice(-MAX_INBOX) }); this.changed(); } catch (e) { this.trouble(e); }
+      });
       this.live.start();
     }
     void this.checkAis();
@@ -163,8 +166,12 @@ export class HiveApp extends EventEmitter {
     await this.engine.exclusive(async () => { this.syncQueued = false; });
     if (this.running) return; // every run ends with a sync
     await this.engine.sync();
-    await this.refresh();
+    // Nobody waits for this one, so an error here would end the whole app.
+    await this.refresh().catch((e: unknown) => this.trouble(e));
   }
+
+  /** An error nobody waits for. The sync may have said it better already. */
+  private trouble(e: unknown): void { if (this.engine.info.status !== 'error') this.engine.fail(e); }
 
   private async refresh(): Promise<void> {
     if (!this.store.data.lastSeen) {
@@ -338,13 +345,17 @@ export class HiveApp extends EventEmitter {
       const check = await this.checkAi(adapter);
       if (!check.ready) { this.say(runId, 'error', check.message); return; }
       if (!fix) {
-        const status = await this.engine.sync();
+        let status = await this.engine.sync();
+        if (status === 'idle' && this.engine.waiting) this.say(runId, 'status', 'Saving all your files first. This can take a while.');
+        while (status === 'idle' && this.engine.waiting && !signal.aborted) status = await this.engine.sync();
         await this.refresh();
         if (status === 'conflict') { this.say(runId, 'error', 'Not started: teammates changed the same lines as you. Settle the conflict first.'); return; }
         if (status === 'approval') { this.say(runId, 'error', 'Not started: a teammate changed the instruction files. Look at them first.'); return; }
         if (status !== 'idle') this.say(runId, 'status', `Working from this PC's copy. ${this.engine.info.message}`);
       }
       if (signal.aborted) { this.say(runId, 'status', 'Stopped before it started.'); return; }
+      // Git has no copy of a file that waits, so what the AI does to it could never be undone.
+      if (this.engine.waiting || (fix && await this.engine.editedInConflict())) { this.say(runId, 'error', `Not started: some of your files are not saved yet. ${fix ? 'Settle this conflict yourself, then sync.' : 'Sync first.'}`); return; }
 
       const { lastAiRun, sessions, userId } = this.store.data;
       const since = (await this.engine.recordsSince(lastAiRun)).filter((r) => !(r.userId === userId && r.kind === 'ai'));
@@ -431,6 +442,8 @@ export class HiveApp extends EventEmitter {
       if (bytes.length > MAX_FILE_BYTES) throw new Error(`${name} is bigger than 50 MB.`);
       const path = await this.engine.exclusive(async () => {
         if (await this.engine.inMerge()) throw new Error('Settle the conflict first.');
+        // This Git command stops when paths are set to be literal.
+        if ((await this.engine.git.run(['check-ignore', '-q', '--', `files/${name}`], { allowFail: true, env: { GIT_LITERAL_PATHSPECS: '0' } })).code === 0) throw new Error(`${name} was not added. This project's .gitignore skips it, so nobody else would get it.`);
         try { return new FileTools(this.engine.folder).addNew(name, bytes); } catch (e) { throw new Error(`${name} was not added. ${errorText(e)}`); }
       });
       this.requestSync();
@@ -552,6 +565,12 @@ export class HiveApp extends EventEmitter {
     if (existsSync(file) && !lstatSync(file).isFile()) throw new Error('INSTRUCTIONS.md is not a normal file.');
     const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
     return { text, hash: createHash('sha256').update(text).digest('hex') };
+  }
+
+  async deleteGroup(): Promise<void> {
+    this.idle();
+    if (!this.relay) throw new Error('This project has no group.');
+    await this.engine.leaveGroup();
   }
 
   // ---- state for the page ---------------------------------------------------

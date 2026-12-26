@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -390,6 +390,20 @@ describe('API keys', () => {
   });
 });
 
+describe('a folder that goes away', () => {
+  it('says so, keeps running, and goes on when it is back', async () => {
+    const t = await team(); const { app } = t.ana;
+    // Windows refuses while Git is working in the folder, so try again, as a person would.
+    await until(() => { try { renameSync(t.A, `${t.A}-moved`); return true; } catch { return false; } }, 'move');
+    await app.calls.sync({});
+    await until(() => /folder is gone/.test(app.state().sync.message), 'message');
+    const heard = new Promise((r) => app['live']!.once('note', r)); t.ben.app['live']!.note('hi', null); await heard;
+    expect(app.state().sync.message).toMatch(/folder is gone/);
+    renameSync(`${t.A}-moved`, t.A); await app.calls.sync({});
+    await until(() => app.state().sync.status === 'idle', 'sync');
+  });
+});
+
 describe('adding files', () => {
   it('copies a file into the project for everyone, and never over another one', async () => {
     const t = await team(); const { app } = t.ana;
@@ -400,6 +414,7 @@ describe('adding files', () => {
     expect(readFileSync(join(t.B, 'files/my photo.png')).equals(bytes)).toBe(true);
     for (const bad of ['.env', 'id_rsa', '../../out.txt', 'a:b.txt', '']) await expect(add(bad), bad).rejects.toThrow();
     expect(existsSync(join(t.A, '..', 'out.txt'))).toBe(false);
+    put(t.A, '.gitignore', 'files/*.zip\n'); await expect(add('a.zip')).rejects.toThrow(/gitignore/); expect(has(t.A, 'files/a.zip')).toBe(false);
     await expect(add('big.bin', Buffer.alloc(50 * 1024 * 1024 + 1))).rejects.toThrow(/50 MB/);
   });
 });
