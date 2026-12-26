@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, rmSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, basename, dirname, join, resolve } from 'node:path';
 import type { Approval, ChangeRecord, ConflictFile, SyncInfo, SyncStatus } from './shared/types.js';
 import { Git, GitError } from './git.js';
@@ -298,9 +298,15 @@ export class SyncEngine extends EventEmitter {
 
   private async commitWith(record: ChangeRecord, extra: string[] = []): Promise<void> {
     writeRecord(this.folder, record);
-    await this.git.run(['add', '--', recordPath(record.id)]);
     const author = record.ai ? `${record.user}/${record.ai}` : record.user;
-    await this.git.run(['commit', '-q', ...extra, '-F', '-', '--cleanup=verbatim'], { input: `[${author}] ${oneLine(record.summary, 90) || record.kind}\n` });
+    try {
+      await this.git.run(['add', '--', recordPath(record.id)]);
+      await this.git.run(['commit', '-q', ...extra, '-F', '-', '--cleanup=verbatim'], { input: `[${author}] ${oneLine(record.summary, 90) || record.kind}\n` });
+    } catch (e) {
+      // The next sync saves the files with a new record. Two records in one commit can't be undone.
+      rmSync(join(this.folder, recordPath(record.id)), { force: true });
+      throw e;
+    }
     buildChangesFile(this.folder, readRecords(this.folder));
   }
 

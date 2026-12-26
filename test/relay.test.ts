@@ -414,6 +414,16 @@ describe('HiveMind server', () => {
     rmSync(join(dir, 'late.txt')); await settle('write shop.txt both'); expect(get(dir, 'shop.txt').trim()).toBe('both');
   }, 60_000);
 
+  it('keeps undo when saving an AI change failed once', async () => {
+    const w = world(); const srv = await serve(w.root); const { engine } = (await host(w.root, srv.url)).s; const git = engine.git.run.bind(engine.git);
+    for (const step of ['add', 'commit']) {
+      put(w.root, 'a/n.txt', 'before'); await engine.sync(); put(w.root, 'a/n.txt', 'after');
+      engine.git.run = (args, o) => (args[0] === step && (step === 'commit' || args[1] === '--') ? Promise.reject(new Error('busy')) : git(args, o));
+      await expect(engine.commitRun({ userId: 'ana', user: 'Ana', kind: 'ai', ai: 'Fake', prompt: 'p', summary: 's', status: 'done' })).rejects.toThrow('busy');
+      engine.git.run = git; await engine.sync(); await engine.undo(engine.records()[0]!.id); expect(get(w.dir('a'), 'n.txt')).toBe('before');
+    }
+  }, 60_000);
+
   it('does not undo a delete that is too big to send again', async () => {
     const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const a = await host(w.root, srv.url); const dir = w.dir('a'); const { engine } = a.s; a.relay.maxSend = 240_000;
     const all = [0, 1, 2, 3, 4, 5].map((i) => join(dir, `pic${i}.bin`)); for (const f of all) writeFileSync(f, randomBytes(48_000)); for (let i = 0; i < 3; i++) await engine.sync();
