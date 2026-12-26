@@ -15,6 +15,8 @@ export interface LocalState {
   /** Accepted instruction files, as path:blob. */
   trusted: string[];
   conflictFiles: string[];
+  /** Some of my files are not saved in Git yet. */
+  waiting: boolean;
   sessions: Partial<Record<AiId, string>>;
   ai: AiId | null;
   access: Partial<Record<AiId, Access>>;
@@ -41,7 +43,7 @@ export class StateStore {
     this.dir = join(gitDir, 'hivemind');
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const fresh: LocalState = {
-      userId, name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [],
+      userId, name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [], waiting: false,
       sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null, relay: null,
     };
     let saved: Partial<LocalState> = {};

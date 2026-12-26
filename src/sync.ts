@@ -141,7 +141,7 @@ export class SyncEngine extends EventEmitter {
       if (!existsSync(this.folder)) throw new Error('The project folder is gone. Did it move, or get a new name? Put it back, or wait a minute and open it again from its new place.');
       if (await this.inMerge()) { this.setStatus('conflict', 'Two people changed the same lines.'); return 'conflict'; }
       this.setStatus('syncing');
-      await this.commitManual();
+      try { await this.commitManual(); } catch (e) { this.setWaiting(true); throw e; }
       const result = await this.exchange();
       if (await this.git.sha('HEAD')) buildChangesFile(this.folder, readRecords(this.folder));
       await this.countUnpushed();
@@ -222,8 +222,9 @@ export class SyncEngine extends EventEmitter {
 
   // ---- saving local work ----------------------------------------------------
 
-  /** Some of my files wait for a later sync, so Git has no copy of them yet. */
-  waiting = false;
+  /** Some of my files are not saved yet, so Git has no copy of them. Kept in the state, because a restart must not forget it. */
+  get waiting(): boolean { return this.store.data.waiting; }
+  private setWaiting(waiting: boolean): void { if (waiting !== this.waiting) this.store.update({ waiting }); }
 
   /** Stages every file that may sync. Returns the staged paths. */
   private async stage(run = false): Promise<string[]> {
@@ -237,17 +238,18 @@ export class SyncEngine extends EventEmitter {
     // Small steps, so one also gets through on a slow line before the time is up. What an AI did stays together if it can.
     let left = this.relay && candidates.size ? Math.min(this.relay.maxSend, run ? Infinity : 64 * 1024 * 1024) - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
     const known = new Set(tracked.values());
-    this.waiting = false;
+    let waiting = false;
     const files = [...candidates].map((path) => ({ path, size: this.sizeOf(path) }));
     for (const { path, size } of files.sort((a, b) => Number(known.has(b.path)) - Number(known.has(a.path)) || a.size - b.size)) {
       const problem = this.localProblem(path, tracked);
       const waits = !problem && size > 0 && size > left;
-      if (waits) this.waiting = true;
+      if (waits) waiting = true;
       if (problem || waits) skipped.push({ path, reason: problem ?? 'waits until the changes before it are sent' });
       else { add.push(path); tracked.set(foldPath(path), path); left -= size; }
     }
     this.info.skipped = skipped.slice(0, 100);
     if (add.length) await this.git.run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: add.join('\0') });
+    this.setWaiting(waiting);
     // The user may have staged something by hand.
     const range = (await this.git.sha('HEAD')) ?? EMPTY_TREE;
     const staged = parseRaw(await this.git.list(['diff-index', '--cached', '--raw', '-z', '--no-renames', '--abbrev=40', range]));

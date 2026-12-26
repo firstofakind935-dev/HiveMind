@@ -321,7 +321,7 @@ describe('HiveMind server', () => {
   it('offers no undo for changes from before a fresh start', async () => {
     const w = world(); const srv = await serve(w.root); put(w.root, 'P/keep.txt', 'k'); const dir = w.dir('P'); const a = sharer(w, srv.url, dir);
     await a.share(); await a.synced(); await say(a.s.app!, 'write note.txt hello');
-    for (let i = 0; i < 6; i++) { writeFileSync(join(dir, 'v.bin'), randomBytes(45_000)); await a.s.app!.calls.sync({}); await until(() => sh(dir, 'status', '--short') === '', 'saved'); }
+    for (let i = 0; i < 6; i++) { writeFileSync(join(dir, 'v.bin'), randomBytes(45_000)); expect(await a.s.app!.engine.sync()).toBe('idle'); }
     await a.synced(); await a.s.calls.deleteGroup({}); await a.share(); await a.s.calls.answer({ yes: true }); await a.synced();
     const { id } = a.s.app!.state().changes.find((c) => c.kind === 'ai')!;
     expect((await a.s.app!.calls.diff({ id })).undoable).toBe(false); await expect(a.s.app!.calls.undo({ id })).rejects.toThrow(/nothing to undo/); expect(get(dir, 'keep.txt')).toBe('k');
@@ -389,6 +389,19 @@ describe('HiveMind server', () => {
     const push = a.relay.push.bind(a.relay); a.relay.push = () => Promise.reject(new Error('offline')); pics('more');
     await say(app, 'delete more7.bin'); expect(has(w.dir('a'), 'more7.bin')).toBe(true); expect(app.console.some((e) => /not saved yet/.test(e.text))).toBe(true);
     a.relay.push = push; await say(app, 'delete more7.bin'); expect(has(w.dir('a'), 'more7.bin')).toBe(false);
+  }, 60_000);
+
+  it('does not start the AI after saving failed, or after a restart in a conflict', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url); const { engine, app } = a.s; const dir = w.dir('a');
+    const b = await guest(w.root, (await app.calls.getInvite({})).invite, 'ben'); a.relay.maxSend = 240_000;
+    // Another program uses Git right now.
+    put(w.root, 'a/novel.txt', 'mine'); writeFileSync(join(dir, '.git/index.lock'), ''); await say(app, 'delete novel.txt'); rmSync(join(dir, '.git/index.lock'));
+    expect(get(dir, 'novel.txt')).toBe('mine'); await engine.sync(); expect(engine.waiting).toBe(false);
+    await engine.exclusive(async () => { put(w.root, 'a/shop.txt', 'ana\n'); put(w.root, 'ben/shop.txt', 'ben\n'); for (let i = 0; i < 8; i++) writeFileSync(join(dir, `pic${i}.bin`), randomBytes(48_000)); await b.s.engine.sync(); });
+    expect(await engine.sync()).toBe('conflict'); await a.s.close();
+    const again = await run(await openSession({ as: 'open', folder: dir, name: 'Ana', home: join(w.root, 'home-a') }, [fake])); await until(() => !!again.app.state().conflict, 'conflict');
+    await again.app.calls.prompt({ text: 'delete pic7.bin', fixConflict: true }); await until(() => !again.app.state().aiRunning, 'run');
+    expect(again.app.console.some((e) => /Settle this conflict yourself/.test(e.text))).toBe(true);
   }, 60_000);
 
   it('does not undo a delete that is too big to send again', async () => {

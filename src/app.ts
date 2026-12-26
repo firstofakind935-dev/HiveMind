@@ -355,7 +355,7 @@ export class HiveApp extends EventEmitter {
       }
       if (signal.aborted) { this.say(runId, 'status', 'Stopped before it started.'); return; }
       // Git has no copy of a file that waits, so what the AI does to it could never be undone.
-      if (this.engine.waiting) { this.say(runId, 'error', 'Not started: some of your files are not saved yet. Sync first.'); return; }
+      if (this.engine.waiting) { this.say(runId, 'error', `Not started: some of your files are not saved yet. ${fix ? 'Settle this conflict yourself, then sync.' : 'Sync first.'}`); return; }
 
       const { lastAiRun, sessions, userId } = this.store.data;
       const since = (await this.engine.recordsSince(lastAiRun)).filter((r) => !(r.userId === userId && r.kind === 'ai'));
