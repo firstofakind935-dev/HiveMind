@@ -395,6 +395,8 @@ describe('a folder that goes away', () => {
     const t = await team(); const { app } = t.ana;
     renameSync(t.A, `${t.A}-moved`); await app.calls.sync({});
     await until(() => /folder is gone/.test(app.state().sync.message), 'message');
+    const heard = new Promise((r) => app['live']!.once('note', r)); t.ben.app['live']!.note('hi', null); await heard;
+    expect(app.state().sync.message).toMatch(/folder is gone/);
     renameSync(`${t.A}-moved`, t.A); await app.calls.sync({});
     await until(() => app.state().sync.status === 'idle', 'sync');
   });

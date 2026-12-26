@@ -20,7 +20,7 @@ describe('policy', () => {
     '.hivemind/changes/2026-01-01T10-00-00Z-ana-0123456789ab.json'])('allows %j', (p) => expect(blockedReason(p)).toBeNull());
 
   it('keeps Claude from reading the secrets that never sync', () => {
-    for (const p of ['.env', '.env.local', '.env-prod', '.env_local', 'prod.env', 'a/id_ed25519_sk', '.claude.json', '_netrc', '.gnupg/x', '.aws/credentials', 'a/tls.pem', '.npmrc']) {
+    for (const p of ['.env', '.env.local', '.env-prod', '.env_local', '.env~', '.env copy', 'prod.env', 'a/id_ed25519_sk', '.claude.json', '_netrc', '.gnupg/x', '.aws/credentials', 'a/tls.pem', '.npmrc']) {
       expect(blockedReason(p), p).not.toBeNull();
       expect(PRIVATE_READ_GLOBS.some((g) => posix.matchesGlob(p, g)), p).toBe(true);
     }

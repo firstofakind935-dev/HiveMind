@@ -34,7 +34,7 @@ The setup file is made by `installer/build.sh`. GitHub Actions builds and tests 
 
 ## Set up by hand (Mac, or Windows without the installer)
 
-You need [Node.js](https://nodejs.org) 20 or newer, [Git](https://git-scm.com), and at least one AI.
+You need [Node.js](https://nodejs.org) 20 or newer, [Git](https://git-scm.com) 2.31 or newer, and at least one AI.
 
 ### 1. Git login
 

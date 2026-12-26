@@ -124,7 +124,10 @@ export class HiveApp extends EventEmitter {
       this.live.on('chatHistory', (messages: ChatMessage[]) => { this.chat.splice(0, this.chat.length, ...messages); this.emit('chatReset'); });
       this.live.on('chat', (m: ChatMessage) => { this.chat.push(m); if (this.chat.length > MAX_CONSOLE) this.chat.shift(); this.emit('chat', m); });
       // A note only waits here. My AI sees it if it is already working, or when I next prompt it.
-      this.live.on('note', (n: AiNote) => { if (this.store.data.notes) { this.store.update({ inbox: [...this.store.data.inbox, n].slice(-MAX_INBOX) }); this.changed(); } });
+      this.live.on('note', (n: AiNote) => {
+        if (!this.store.data.notes) return;
+        try { this.store.update({ inbox: [...this.store.data.inbox, n].slice(-MAX_INBOX) }); this.changed(); } catch (e) { this.trouble(e); }
+      });
       this.live.start();
     }
     void this.checkAis();
@@ -164,8 +167,11 @@ export class HiveApp extends EventEmitter {
     if (this.running) return; // every run ends with a sync
     await this.engine.sync();
     // Nobody waits for this one, so an error here would end the whole app.
-    await this.refresh().catch((e: unknown) => { if (this.engine.info.status !== 'error') this.engine.fail(e); });
+    await this.refresh().catch((e: unknown) => this.trouble(e));
   }
+
+  /** An error nobody waits for. The sync may have said it better already. */
+  private trouble(e: unknown): void { if (this.engine.info.status !== 'error') this.engine.fail(e); }
 
   private async refresh(): Promise<void> {
     if (!this.store.data.lastSeen) {

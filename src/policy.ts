@@ -65,7 +65,7 @@ export function isProtected(path: string): boolean {
 
 /** Read rules for Claude Code, so secrets on this PC don't end up in the shared console. Made from the lists above. */
 export const PRIVATE_READ_GLOBS = [
-  '**/.env', '**/.env.*', '**/.env-*', '**/.env_*', '**/.envrc', '**/*.env',
+  '**/.env*', '**/*.env',
   ...KEY_ENDINGS.map((e) => `**/*.${e}`), ...[...BLOCKED_NAMES].map((n) => `**/${n}`),
   ...[...BLOCKED_DIRS].filter((d) => d !== 'node_modules').map((d) => `**/${d}/**`),
 ];

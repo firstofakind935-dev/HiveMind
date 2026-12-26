@@ -8,6 +8,14 @@ import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { WebSocketServer, type WebSocket } from 'ws';
 
+/** One home gets a whole block of IPv6 addresses, so only the first half counts. */
+export function sameHome(ip: string): string {
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [front, back] = ip.split('::').map((s) => s.split(':').filter(Boolean)) as [string[], string[] | undefined];
+  const all = back ? [...front, ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill('0'), ...back] : front;
+  return all.slice(0, 4).map((x) => parseInt(x, 16)).join(':');
+}
+
 /**
  * Passes changes, chat and live text between the people of a group.
  * Everything arrives locked with a key this server never gets, so it can store and order things but not read them.
@@ -51,6 +59,7 @@ class Refuse extends Error {
 
 interface Member { id: string; owner: boolean; acked: number }
 interface Peer { conn: string; member: string; socket: WebSocket; status: string | null; tokens: number; refilled: number }
+interface Upload { group: string; from: string; size: number }
 interface Room { peers: Map<string, Peer>; console: { member: string; data: string }[]; /** When the last person went offline. */ left: number }
 
 export class HiveServer {
@@ -63,7 +72,7 @@ export class HiveServer {
   private adminFails = { count: 0, until: 0 };
   /** What each address did today: groups made and bytes sent. */
   private today = { until: 0, groups: new Map<string, number>(), bytes: new Map<string, number>() };
-  private readonly uploads = new Set<{ group: string; from: string; size: number }>();
+  private readonly uploads = new Set<Upload>();
   private closing = false;
 
   constructor(options: Options) {
@@ -74,8 +83,8 @@ export class HiveServer {
         if (!known && !this.closing) console.error(`${req.method} failed:`, e instanceof Error ? e.message : e);
         if (res.headersSent) { res.destroy(); return; }
         const full = (e as NodeJS.ErrnoException)?.code === 'ENOSPC';
-        // The rest of a refused upload is not worth reading.
-        this.json(res, known ? e.status : full ? 507 : 500, { error: known ? e.reason : full ? 'full' : 'failed' }, !req.complete);
+        // The rest of a refused upload is read and dropped. Hanging up can break the line before the answer arrives.
+        this.json(res, known ? e.status : full ? 507 : 500, { error: known ? e.reason : full ? 'full' : 'failed' });
       });
     });
     this.http.requestTimeout = 14 * 60_000;
@@ -117,8 +126,8 @@ export class HiveServer {
 
   // ---- requests -------------------------------------------------------------
 
-  private json(res: ServerResponse, status: number, body: unknown, hangUp = false): void {
-    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...(hangUp ? { connection: 'close' } : {}) }).end(JSON.stringify(body));
+  private json(res: ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
   }
 
   private async body(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -183,8 +192,7 @@ export class HiveServer {
     if (this.today.until <= Date.now()) this.today = { until: Date.now() + 86_400_000, groups: new Map(), bytes: new Map() };
     // Railway's edge sets this header itself, so a caller can't choose it.
     const ip = String(req.headers['x-real-ip'] ?? req.socket.remoteAddress ?? '');
-    // One home gets a whole block of IPv6 addresses, so only the first half counts.
-    return hash(ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip);
+    return hash(sameHome(ip));
   }
 
   private async createGroup(req: IncomingMessage): Promise<unknown> {
@@ -287,7 +295,7 @@ export class HiveServer {
     const max = this.o.maxPackBytes ?? 250 * 1024 * 1024;
     const from = this.sender(req);
     // Counted before it arrives, so uploads at the same time can't all slip under a limit. Without a length, count the most it can be.
-    const upload = { group, from, size: Number(req.headers['content-length']) || max };
+    const upload: Upload = { group, from, size: Number(req.headers['content-length']) || max };
     if (upload.size > max) throw new Refuse(413, 'too big');
     const temp = join(this.o.dir, 'incoming', randomBytes(12).toString('hex'));
     const seq = after + 1;
@@ -320,11 +328,12 @@ export class HiveServer {
   }
 
   /** One group can't use up the space of all the others, and one address can't fill many groups. */
-  private async room({ group, from }: { group: string; from: string }): Promise<void> {
+  private async room({ group, from, size }: Upload): Promise<void> {
     const used = (await this.o.db.query('SELECT coalesce(sum(size), 0) AS total, coalesce(sum(size) FILTER (WHERE group_id = $1), 0) AS mine FROM packs', [group]))[0]!;
-    const coming = (which: (u: { group: string; from: string }) => boolean): number => [...this.uploads].reduce((n, u) => n + (which(u) ? u.size : 0), 0);
+    const coming = (which: (u: Upload) => boolean): number => [...this.uploads].reduce((n, u) => n + (which(u) ? u.size : 0), 0);
     if ((this.today.bytes.get(from) ?? 0) + coming((u) => u.from === from) > (this.o.bytesPerDay ?? 1024 * MB)) throw new Refuse(429, 'enough sent today');
-    if (Number(used.mine) + coming((u) => u.group === group) > (this.o.maxGroupBytes ?? 500 * MB)) throw new Refuse(507, 'group storage full');
+    // Only one of the uploads in a group can win, so the others don't count.
+    if (Number(used.mine) + size > (this.o.maxGroupBytes ?? 500 * MB)) throw new Refuse(507, 'group storage full');
     if (Number(used.total) + coming(() => true) > (this.o.maxTotalBytes ?? 4096 * MB)) throw new Refuse(507, 'full');
   }
 

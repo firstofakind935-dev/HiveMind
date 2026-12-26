@@ -1,7 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { fake } from '../src/adapters/fake.js';
@@ -11,7 +12,7 @@ import { readRelayInvite, Relay, serverAddress } from '../src/relay.js';
 import { openSession, type Session } from '../src/session.js';
 import { Setup } from '../src/setup.js';
 import { newId } from '../src/util.js';
-import { type Db, HiveServer, type Rows } from '../server/server.ts';
+import { type Db, HiveServer, type Rows, sameHome } from '../server/server.ts';
 import { get, has, put, sh, until, world } from './helpers.js';
 
 const ADMIN = 'test-admin-code-0123456789';
@@ -288,6 +289,68 @@ describe('HiveMind server', () => {
     expect(get((await guest(w.root, next, 'cleo')).s.engine.folder, 'a.txt')).toBe('a');
   }, 60_000);
 
+  /** A folder with more history than one change can hold. */
+  function long(w: ReturnType<typeof world>) {
+    const dir = w.dir('Old'); put(w.root, 'Old/keep.txt', 'k'); sh(dir, 'init', '-q', '-b', 'main');
+    for (let i = 0; i < 6; i++) { writeFileSync(join(dir, 'v.bin'), randomBytes(45_000)); sh(dir, 'add', '-A'); sh(dir, 'commit', '-qm', `v${i}`); }
+    return dir;
+  }
+  function sharer(w: ReturnType<typeof world>, url: string, dir: string) {
+    const s = new Setup({ adapters: [fake], home: w.dir('ha'), pick: async () => dir, maxSend: 240_000 }); cleanup.push(() => s.close());
+    const synced = () => until(() => s.app?.state().sync.status === 'idle' && s.app.state().sync.unpushed === 0 && s.app.state().sync.lastSync !== null && s.app.state().live.connected, 'sync');
+    return { s, synced, share: () => s.calls.chooseFolder({ mode: 'share', via: 'server', name: 'Ana', server: url, adminCode: ADMIN }) };
+  }
+
+  it('starts fresh on the branch in use, with the files .gitignore skips but Git had', async () => {
+    const w = world(); const srv = await serve(w.root); const dir = long(w); const main = sh(dir, 'rev-parse', 'main');
+    sh(dir, 'checkout', '-q', '-b', 'dev'); put(w.root, 'Old/.gitignore', 'dist/\n'); put(w.root, 'Old/dist/app.js', 'app'); put(w.root, 'Old/dist/junk.js', 'junk');
+    sh(dir, 'add', '-A'); sh(dir, 'add', '-f', 'dist/app.js'); sh(dir, 'commit', '-qm', 'dev');
+    const a = sharer(w, srv.url, dir); await a.share(); await a.s.calls.answer({ yes: true }); await a.synced();
+    expect(sh(dir, 'rev-parse', 'main')).toBe(main); expect(sh(dir, 'branch', '--show-current')).toBe('dev'); expect(sh(dir, 'rev-list', '--count', 'HEAD')).toBe('2');
+    const ben = (await guest(w.root, (await a.s.app!.calls.getInvite({})).invite, 'ben')).s.engine.folder;
+    expect([get(ben, 'dist/app.js'), has(ben, 'dist/junk.js')]).toEqual(['app', false]);
+  }, 60_000);
+
+  it('changes nothing in a folder without a branch', async () => {
+    const w = world(); const srv = await serve(w.root); const dir = long(w); sh(dir, 'checkout', '-q', '--detach'); const before = sh(dir, 'rev-parse', 'HEAD');
+    const groups = async () => (await db.query('SELECT id FROM groups')).length; const n = await groups();
+    await expect(sharer(w, srv.url, dir).share()).rejects.toThrow(/another Git branch/);
+    expect(sh(dir, 'rev-parse', 'HEAD')).toBe(before); expect(await groups()).toBe(n);
+  });
+
+  it('offers no undo for changes from before a fresh start', async () => {
+    const w = world(); const srv = await serve(w.root); put(w.root, 'P/keep.txt', 'k'); const dir = w.dir('P'); const a = sharer(w, srv.url, dir);
+    await a.share(); await a.synced(); await say(a.s.app!, 'write note.txt hello');
+    for (let i = 0; i < 6; i++) { writeFileSync(join(dir, 'v.bin'), randomBytes(45_000)); await a.s.app!.calls.sync({}); await until(() => sh(dir, 'status', '--short') === '', 'saved'); }
+    await a.synced(); await a.s.calls.deleteGroup({}); await a.share(); await a.s.calls.answer({ yes: true }); await a.synced();
+    const { id } = a.s.app!.state().changes.find((c) => c.kind === 'ai')!;
+    expect((await a.s.app!.calls.diff({ id })).undoable).toBe(false); await expect(a.s.app!.calls.undo({ id })).rejects.toThrow(/nothing to undo/); expect(get(dir, 'keep.txt')).toBe('k');
+  }, 60_000);
+
+  it('says what to do when a waiting file was changed by a teammate too', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url); const all = [0, 1, 2, 3, 4, 5]; const { engine } = a.s;
+    const change = (who: string, i: number, size: number) => writeFileSync(join(w.root, who, `big${i}.bin`), randomBytes(size));
+    for (const i of all) change('a', i, 1000); await engine.sync();
+    const b = await guest(w.root, (await a.s.app.calls.getInvite({})).invite, 'ben'); a.relay.maxSend = 240_000;
+    await engine.exclusive(async () => { for (const i of all) change('a', i, 48_000); change('ben', 5, 1000); await b.s.engine.sync(); });
+    await engine.sync(); expect(engine.info.status).toBe('blocked'); expect(engine.info.message).toMatch(/big5\.bin.*Rename yours/);
+    renameSync(join(w.root, 'a', 'big5.bin'), join(w.root, 'a', 'mine5.bin')); await engine.sync(); expect(engine.info.status).toBe('conflict');
+    await engine.resolve('big5.bin', 'theirs'); await engine.finishConflict(); for (let i = 0; i < 3; i++) await engine.sync();
+    expect(engine.info).toMatchObject({ status: 'idle', unpushed: 0, skipped: [] }); await b.s.engine.sync(); expect(has(w.dir('ben'), 'mine5.bin')).toBe(true);
+  }, 60_000);
+
+  it('does not call a group full because of an upload that hangs', async () => {
+    const w = world(); const srv = await serve(w.root, 0, { maxGroupBytes: 3_000_000 }); const a = await host(w.root, srv.url);
+    const hung = request(`${srv.url}/v1/groups/${a.relay.group}/packs?after=1&epoch=1`, { method: 'POST', headers: { authorization: a.relay.auth, 'content-length': 1_600_000 } }); hung.on('error', () => undefined); hung.write('x');
+    await until(() => readdirSync(join(srv.dir, 'incoming')).length === 1, 'upload');
+    writeFileSync(join(w.root, 'a', 'x.bin'), randomBytes(1_600_000)); await a.s.engine.sync(); hung.destroy();
+    expect(a.s.engine.info).toMatchObject({ status: 'idle', unpushed: 0 });
+  });
+
+  it('counts one home as one sender', () => {
+    for (const [x, y, same] of [['2a01:4f8::1', '2a01:4f8:0:0:1:2:3:4', true], ['2a02:1:2::1', '2a02:1:2:0:1:2:3:4', true], ['2a02:1:2:3::1', '2a02:1:2:4::1', false], ['::ffff:1.2.3.4', '::ffff:1.2.3.5', false], ['1.2.3.4', '1.2.3.5', false]] as const) expect(sameHome(x) === sameHome(y), `${x} ${y}`).toBe(same);
+  });
+
   it('starts fresh when the history is too big for a new group', async () => {
     const w = world(); const srv = await serve(w.root); const dir = w.dir('Old'); put(w.root, 'Old/keep.txt', 'k');
     sh(dir, 'init', '-q', '-b', 'main');
@@ -296,7 +359,7 @@ describe('HiveMind server', () => {
     await s.calls.chooseFolder({ mode: 'share', via: 'server', name: 'Ana', server: srv.url, adminCode: ADMIN });
     expect(s.state().ask!.lines.join()).toMatch(/too much history/); await s.calls.answer({ yes: true });
     await until(() => s.app?.state().sync.status === 'idle' && s.app.state().sync.unpushed === 0 && s.app.state().sync.lastSync !== null, 'sync');
-    expect(sh(dir, 'rev-list', '--count', 'HEAD')).toBe('1'); expect(sh(dir, 'for-each-ref', '--format=%(objectname)', 'refs/hivemind/old')).toBe(before);
+    expect(sh(dir, 'rev-list', '--count', 'HEAD')).toBe('2'); expect(sh(dir, 'for-each-ref', '--format=%(objectname)', 'refs/hivemind/old')).toBe(before);
     expect(get(dir, 'keep.txt')).toBe('k');
   }, 60_000);
 
@@ -306,5 +369,11 @@ describe('HiveMind server', () => {
     const room = () => inside.rooms.get(a.relay.group); await inside.sweep(); expect(room()).toBeDefined();
     await a.s.close(); await until(() => !room()!.peers.size, 'offline'); await inside.sweep(); expect(room()).toBeDefined();
     room()!.left -= 90_000_000; await inside.sweep(); expect(room()).toBeUndefined();
+  });
+
+  it('answers a refused upload instead of hanging up on it', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url); const body = new Uint8Array(30_000_000);
+    const send = async () => { const r = await fetch(`${srv.url}/v1/groups/${a.relay.group}/packs?after=99&epoch=1`, { method: 'POST', headers: { authorization: a.relay.auth }, body }); return `${r.status} ${((await r.json()) as { error: string }).error}`; };
+    expect(new Set(await Promise.all(Array.from({ length: 12 }, () => send().catch(() => 'hung up'))))).toEqual(new Set(['409 behind']));
   });
 });

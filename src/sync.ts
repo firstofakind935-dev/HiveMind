@@ -11,7 +11,7 @@ import { AI_NOTE, INSTRUCTIONS, scaffold } from './scaffold.js';
 import { StateStore } from './state.js';
 import { errorText, oneLine, showHidden } from './util.js';
 
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MARKERS = /^(<{7}|>{7}) /m;
 const SHOW_LIMIT = 200_000;
 
@@ -234,7 +234,7 @@ export class SyncEngine extends EventEmitter {
     for (const path of [...candidates].sort((a, b) => Number(known.has(b)) - Number(known.has(a)))) {
       let size = 0;
       try { size = lstatSync(join(this.folder, path)).size; } catch { /* deleted */ }
-      const reason = this.localProblem(path, tracked) ?? (size > left ? 'waits until the changes before it are sent' : null);
+      const reason = this.localProblem(path, tracked) ?? (size && size > left ? 'waits until the changes before it are sent' : null);
       if (reason) skipped.push({ path, reason });
       else { add.push(path); tracked.set(foldPath(path), path); left -= size; }
     }
@@ -346,7 +346,7 @@ export class SyncEngine extends EventEmitter {
     if (this.approval) { this.info.message = 'Instruction files changed. Look at them before they come in.'; return 'approval'; }
 
     const inWay = await this.untrackedInWay(head, remote);
-    if (inWay) { this.info.message = `${inWay} is on your PC but not synced, and a teammate added a file with that name. Rename yours, then sync again.`; return 'blocked'; }
+    if (inWay) { this.info.message = `${inWay} is on your PC but not synced yet, and a teammate changed or added a file with that name. Rename yours, then sync again.`; return 'blocked'; }
 
     if (!head) {
       await this.git.run(['reset', '-q', '--hard', remote]);
@@ -420,10 +420,16 @@ export class SyncEngine extends EventEmitter {
     }
   }
 
-  /** Git would silently replace ignored files, so look first. */
+  /** Git would silently replace ignored files, and refuses to merge over a file that still waits to be saved. So look first. */
   private async untrackedInWay(head: string | null, remote: string): Promise<string | null> {
     const mine = new Set((head ? await this.git.list(['ls-files', '-z']) : []).map(foldPath));
     const base = head ? (await this.git.text(['merge-base', head, remote], { allowFail: true })).split('\n')[0] || EMPTY_TREE : EMPTY_TREE;
+    const unsaved = head ? await this.git.list(['ls-files', '-z', '-m']) : [];
+    if (unsaved.length) {
+      const theirs = new Set(await this.git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, remote]));
+      const both = unsaved.find((p) => theirs.has(p));
+      if (both) return both;
+    }
     for (const path of await this.git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=A', base, remote])) {
       if (mine.has(foldPath(path))) continue;
       const parts = path.split('/');
@@ -559,7 +565,10 @@ export class SyncEngine extends EventEmitter {
     if (blockedReason(recordPath(id))) return null;
     const commit = await this.git.text(['log', '--no-merges', '--diff-filter=A', '-1', '--format=%H', 'HEAD', '--', recordPath(id)], { allowFail: true });
     if (!commit) return null;
-    const files = (await this.git.list(['diff-tree', '--root', '-r', '-z', '--name-only', '--no-commit-id', '--no-renames', commit])).filter((p) => !p.startsWith(RECORD_DIR + '/'));
+    const all = await this.git.list(['diff-tree', '--root', '-r', '-z', '--name-only', '--no-commit-id', '--no-renames', commit]);
+    const files = all.filter((p) => !p.startsWith(RECORD_DIR + '/'));
+    // A fresh start saves old records together with the whole project. Undoing one of them would take everything away.
+    if (all.length - files.length > 1) return null;
     return { commit, files };
   }
 
