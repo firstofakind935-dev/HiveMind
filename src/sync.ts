@@ -222,21 +222,28 @@ export class SyncEngine extends EventEmitter {
 
   // ---- saving local work ----------------------------------------------------
 
+  /** My own files that wait for a later sync. An AI run must not save them as its work. */
+  private waiting = new Set<string>();
+
   /** Stages every file that may sync. Returns the staged paths. */
-  private async stage(): Promise<string[]> {
+  private async stage(run = false): Promise<string[]> {
     const candidates = new Set(await this.git.list(['ls-files', '-z', '-m', '-d', '-o', '--exclude-standard']));
     const tracked = new Map((candidates.size ? await this.git.list(['ls-files', '-z']) : []).map((p) => [foldPath(p), p]));
     const skipped: SyncInfo['skipped'] = [];
     const add: string[] = [];
     // The server takes only so much at once, so the rest waits for the next sync. Files the team already has go first.
     // shortcut: files staged or saved by hand with Git are not held back, so more than 250 MB of those still gets stuck.
-    // Small steps, so one also gets through on a slow line before the time is up.
-    let left = this.relay && candidates.size ? Math.min(this.relay.maxSend, 64 * 1024 * 1024) - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
+    // Small steps, so one also gets through on a slow line before the time is up. What an AI did stays together if it can.
+    let left = this.relay && candidates.size ? Math.min(this.relay.maxSend, run ? Infinity : 64 * 1024 * 1024) - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
     const known = new Set(tracked.values());
+    const held = run ? this.waiting : new Set<string>();
+    this.waiting = new Set();
     for (const path of [...candidates].sort((a, b) => Number(known.has(b)) - Number(known.has(a)))) {
       const size = this.sizeOf(path);
-      const reason = this.localProblem(path, tracked) ?? (size && size > left ? 'waits until the changes before it are sent' : null);
-      if (reason) skipped.push({ path, reason });
+      const problem = this.localProblem(path, tracked);
+      const waits = !problem && (held.has(path) || (size > 0 && size > left));
+      if (waits) this.waiting.add(path);
+      if (problem || waits) skipped.push({ path, reason: problem ?? 'waits until the changes before it are sent' });
       else { add.push(path); tracked.set(foldPath(path), path); left -= size; }
     }
     this.info.skipped = skipped.slice(0, 100);
@@ -298,7 +305,7 @@ export class SyncEngine extends EventEmitter {
   /** Saves what an AI run did, as one commit with its record. */
   commitRun(record: Omit<ChangeRecord, 'id' | 'time' | 'files'>): Promise<ChangeRecord | null> {
     return this.exclusive(async () => {
-      const files = (await this.stage()).filter((p) => !p.startsWith(RECORD_DIR + '/'));
+      const files = (await this.stage(true)).filter((p) => !p.startsWith(RECORD_DIR + '/'));
       if (!files.length && record.status === 'failed') return null;
       const full = newRecord({ ...record, files: files.slice(0, 1000) });
       await this.commitWith(full);
