@@ -381,6 +381,16 @@ describe('HiveMind server', () => {
     const last = engine.records().find((r) => r.kind === 'ai')!; expect(last.files).toEqual(['index.txt']); expect((await engine.diff(last.id)).undoable).toBe(true);
   }, 60_000);
 
+  it('starts the AI only when all my files are saved', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url); const { engine, app } = a.s; a.relay.maxSend = 240_000;
+    const pics = (name: string) => { for (let i = 0; i < 8; i++) writeFileSync(join(w.root, 'a', `${name}${i}.bin`), randomBytes(48_000)); };
+    pics('pic'); const mine = readFileSync(join(w.root, 'a', 'pic7.bin')); await say(app, 'delete pic7.bin'); expect(has(w.dir('a'), 'pic7.bin')).toBe(false);
+    await engine.undo(engine.records().find((r) => r.kind === 'ai')!.id); expect(readFileSync(join(w.root, 'a', 'pic7.bin')).equals(mine)).toBe(true);
+    const push = a.relay.push.bind(a.relay); a.relay.push = () => Promise.reject(new Error('offline')); pics('more');
+    await say(app, 'delete more7.bin'); expect(has(w.dir('a'), 'more7.bin')).toBe(true); expect(app.console.some((e) => /not saved yet/.test(e.text))).toBe(true);
+    a.relay.push = push; await say(app, 'delete more7.bin'); expect(has(w.dir('a'), 'more7.bin')).toBe(false);
+  }, 60_000);
+
   it('does not undo a delete that is too big to send again', async () => {
     const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const a = await host(w.root, srv.url); const dir = w.dir('a'); const { engine } = a.s; a.relay.maxSend = 240_000;
     const all = [0, 1, 2, 3, 4, 5].map((i) => join(dir, `pic${i}.bin`)); for (const f of all) writeFileSync(f, randomBytes(48_000)); for (let i = 0; i < 3; i++) await engine.sync();

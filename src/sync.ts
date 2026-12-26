@@ -222,8 +222,8 @@ export class SyncEngine extends EventEmitter {
 
   // ---- saving local work ----------------------------------------------------
 
-  /** My own files that wait for a later sync. An AI run must not save them as its work. */
-  private waiting = new Set<string>();
+  /** Some of my files wait for a later sync, so Git has no copy of them yet. */
+  waiting = false;
 
   /** Stages every file that may sync. Returns the staged paths. */
   private async stage(run = false): Promise<string[]> {
@@ -237,13 +237,12 @@ export class SyncEngine extends EventEmitter {
     // Small steps, so one also gets through on a slow line before the time is up. What an AI did stays together if it can.
     let left = this.relay && candidates.size ? Math.min(this.relay.maxSend, run ? Infinity : 64 * 1024 * 1024) - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
     const known = new Set(tracked.values());
-    const held = run ? this.waiting : new Set<string>();
-    this.waiting = new Set();
+    this.waiting = false;
     const files = [...candidates].map((path) => ({ path, size: this.sizeOf(path) }));
     for (const { path, size } of files.sort((a, b) => Number(known.has(b.path)) - Number(known.has(a.path)) || a.size - b.size)) {
       const problem = this.localProblem(path, tracked);
-      const waits = !problem && (held.has(path) || (size > 0 && size > left));
-      if (waits) this.waiting.add(path);
+      const waits = !problem && size > 0 && size > left;
+      if (waits) this.waiting = true;
       if (problem || waits) skipped.push({ path, reason: problem ?? 'waits until the changes before it are sent' });
       else { add.push(path); tracked.set(foldPath(path), path); left -= size; }
     }

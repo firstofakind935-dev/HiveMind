@@ -345,13 +345,17 @@ export class HiveApp extends EventEmitter {
       const check = await this.checkAi(adapter);
       if (!check.ready) { this.say(runId, 'error', check.message); return; }
       if (!fix) {
-        const status = await this.engine.sync();
+        let status = await this.engine.sync();
+        if (status === 'idle' && this.engine.waiting) this.say(runId, 'status', 'Saving all your files first. This can take a while.');
+        while (status === 'idle' && this.engine.waiting && !signal.aborted) status = await this.engine.sync();
         await this.refresh();
         if (status === 'conflict') { this.say(runId, 'error', 'Not started: teammates changed the same lines as you. Settle the conflict first.'); return; }
         if (status === 'approval') { this.say(runId, 'error', 'Not started: a teammate changed the instruction files. Look at them first.'); return; }
         if (status !== 'idle') this.say(runId, 'status', `Working from this PC's copy. ${this.engine.info.message}`);
       }
       if (signal.aborted) { this.say(runId, 'status', 'Stopped before it started.'); return; }
+      // Git has no copy of a file that waits, so what the AI does to it could never be undone.
+      if (this.engine.waiting) { this.say(runId, 'error', 'Not started: some of your files are not saved yet. Sync first.'); return; }
 
       const { lastAiRun, sessions, userId } = this.store.data;
       const since = (await this.engine.recordsSince(lastAiRun)).filter((r) => !(r.userId === userId && r.kind === 'ai'));
