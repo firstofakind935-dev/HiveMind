@@ -389,6 +389,14 @@ describe('HiveMind server', () => {
     put(w.root, 'a/next.txt', 'n'); await engine.sync(); expect(engine.info).toMatchObject({ status: 'idle', unpushed: 0 });
   }, 60_000);
 
+  it('sees too much history when Git stored files as differences to another branch', async () => {
+    const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const dir = w.dir('Old'); put(w.root, 'Old/keep.txt', 'k'); sh(dir, 'init', '-q', '-b', 'main');
+    const parts = Array.from({ length: 8 }, () => randomBytes(47_000)); const save = (extra: number) => { parts.forEach((p, i) => writeFileSync(join(dir, `f${i}.bin`), Buffer.concat([p, randomBytes(extra)]))); sh(dir, 'add', '-A'); sh(dir, 'commit', '-qm', `v${extra}`); };
+    save(0); sh(dir, 'checkout', '-q', '-b', 'dev'); save(1000); sh(dir, 'checkout', '-q', 'main'); sh(dir, 'gc', '-q');
+    expect(Number(sh(dir, 'rev-list', '--disk-usage', '--objects', 'HEAD'))).toBeLessThan(240_000);
+    const a = sharer(w, srv.url, dir); await a.share(); expect(a.s.state().ask!.lines.join()).toMatch(/too much history/);
+  });
+
   it('keeps syncing after a fresh start with a file that is too big', async () => {
     const w = world(); const srv = await serve(w.root); const dir = long(w); put(w.root, 'Old/.gitignore', 'dist/\n'); put(w.root, 'Old/dist/app.js', 'x');
     writeFileSync(join(dir, 'dist/big.bin'), Buffer.alloc(51 * 1024 * 1024)); sh(dir, 'add', '-A'); sh(dir, 'add', '-f', 'dist'); sh(dir, 'commit', '-qm', 'big');

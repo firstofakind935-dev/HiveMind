@@ -231,7 +231,9 @@ export class Setup extends EventEmitter {
     if (plan.mode === 'share' && plan.via === 'server') {
       if (origin && !mine) throw new Error(`This folder already uses another repo: ${scrub(origin)}`);
       const max = this.options.maxSend ?? MAX_SEND;
-      const tooLong = hasGit && await git.sha('HEAD') !== null && Number(await git.text(['rev-list', '--disk-usage', '--objects', 'HEAD'])) > max;
+      // The quick count can be far too low: Git may store a file as a difference to one that is not sent. So measure what would really go.
+      const tooLong = hasGit && await git.sha('HEAD') !== null && (Number(await git.text(['rev-list', '--disk-usage', '--objects', 'HEAD'])) > max
+        || (await git.run(['pack-objects', '--revs', '--stdout', '--delta-base-offset', '-q'], { input: 'HEAD\n', timeoutMs: 600_000 })).stdout.length > max);
       const drop: string[] = [];
       if (tooLong) {
         // Checked before there is a group, and before anything in the folder changes.
