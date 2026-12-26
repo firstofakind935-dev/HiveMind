@@ -244,9 +244,10 @@ export class Setup extends EventEmitter {
         let size = 0;
         for (const { mode, path } of files.sort((a, b) => Number(ignored.has(b.path)) - Number(ignored.has(a.path)))) {
           const st = lstatSync(join(folder, path), { throwIfNoEntry: false });
+          const bytes = st?.size ?? 0;
           const canSync = st?.isFile() && mode.startsWith('100') && !blockedReason(path);
-          const fits = canSync && st.size <= MAX_FILE_BYTES;
-          if (fits && (ignored.has(path) || (mode === '100755' && size + st.size <= max))) { size += st.size; continue; }
+          const fits = canSync && bytes <= MAX_FILE_BYTES;
+          if (fits && (ignored.has(path) || (mode === '100755' && size + bytes <= max))) { size += bytes; continue; }
           drop.push(path);
           if (canSync && !fits && ignored.has(path)) warnings.push(`${path} is bigger than 50 MB, so friends don't get it.`);
         }
