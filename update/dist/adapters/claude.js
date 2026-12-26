@@ -27,8 +27,11 @@ export const claudeArgs = ({ session, teamFile, budgetUsd, switchAccount, model,
     ...(session ? ['--resume', session, ...(switchAccount ? ['--allow-account-switch'] : [])] : []),
 ];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-/** Names Claude Code always points at the newest model of each kind. */
-const MODELS = ['Fable', 'Opus', 'Sonnet', 'Haiku'].map((label) => ({ id: label.toLowerCase(), label, efforts: EFFORTS }));
+/** Claude Code always points the bare names at the newest model. Full names stay on one version. It has no command that lists them. */
+const MODELS = [
+    ...['Fable', 'Opus', 'Sonnet', 'Haiku'].map((name) => ({ id: name.toLowerCase(), label: `${name} (newest)`, efforts: EFFORTS })),
+    ...['Fable 5.2', 'Fable 5.1', 'Opus 5.6', 'Opus 5.5', 'Opus 5', 'Sonnet 5.6', 'Sonnet 5.5', 'Sonnet 5', 'Haiku 5.5'].map((label) => ({ id: `claude-${label.toLowerCase().replace(/[ .]/g, '-')}`, label, efforts: EFFORTS })),
+];
 const WINDOWS = { five_hour: '5 hours', seven_day: 'Week' };
 const windowName = (id) => WINDOWS[id] ?? oneLine(id.replace(/^seven_day_/, 'week_').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()), 40);
 /** Reads the limits Claude Code reports in each run on an account. */

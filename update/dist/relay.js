@@ -18,6 +18,8 @@ export const OUT = 'You are not in this group any more. Your files stay on this 
 export const OFFLINE = 'Can\'t reach the HiveMind server. Your work is saved here and will be sent later.';
 const PREFIX = 'hive-key:';
 const ADDRESS_FILE = 'https://raw.githubusercontent.com/firstofakind935-dev/HiveMind/main/server/address.txt';
+/** The server takes 250 MB at once. This leaves room for what Git adds. */
+export const MAX_SEND = 240 * 1024 * 1024;
 const KEY = /^[A-Za-z0-9_-]{43}$/;
 const b64 = (b) => b.toString('base64url');
 const raw = (s) => Buffer.from(s, 'base64url');
@@ -91,6 +93,8 @@ export class Relay {
     s;
     home;
     people = [];
+    /** Tests lower this. */
+    maxSend = MAX_SEND;
     info = null;
     acked = -1;
     /** Called when names or members changed. */
@@ -158,7 +162,7 @@ export class Relay {
         const said = {
             'not a member': OUT,
             'wrong invite': 'This key does not work any more. Ask for a new one.', 'wrong admin code': 'This is a private server. Its admin code is missing or wrong.',
-            'too big': 'This change is too big for the server.', full: 'The HiveMind server is full. Your work is saved here.', 'group storage full': 'This group used all its space on the server. Your work is saved here.', 'enough groups today': 'You made a lot of groups today. Try again tomorrow.', 'group is full': 'This group is full.',
+            'too big': 'This change is too big for the server.', full: 'The HiveMind server is full. Your work is saved here.', 'group storage full': 'This group used all its space on the server. Your work is saved here. The person who made the group can delete it in Settings and make a new one.', 'enough sent today': 'You sent a lot today. Your work is saved here and will be sent tomorrow.', 'enough groups today': 'You made a lot of groups today. Try again tomorrow.', 'group is full': 'This group is full.',
             'too many groups': 'The server has too many groups.', 'slow down': 'Too many wrong codes. Wait a minute.', 'not the owner': 'Only the person who made the group can do that.',
         };
         if (said[reason])
@@ -263,6 +267,19 @@ export class Relay {
             this.save();
             await this.refresh();
             return;
+        }
+    }
+    /** Takes the whole group off the server. Everyone keeps their files. */
+    async erase() {
+        if (!this.isOwner)
+            throw new Error('Only the person who made the group can delete it.');
+        // "not a member" means an earlier try got through.
+        try {
+            await this.call('DELETE', `/v1/groups/${this.group}`);
+        }
+        catch (e) {
+            if (!(e instanceof RelayError && e.reason === 'not a member'))
+                throw e;
         }
     }
     // ---- changes --------------------------------------------------------------

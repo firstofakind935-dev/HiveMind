@@ -88,6 +88,22 @@ export class FileTools {
             closeSync(fd);
         }
     }
+    /** For files the user adds in the app. Never replaces a file: a taken name gets a number. */
+    addNew(name, data) {
+        const dot = name.lastIndexOf('.') > 0 ? name.lastIndexOf('.') : name.length;
+        for (let n = 1;; n++) {
+            const { full, rel } = this.locate(`files/${n === 1 ? name : `${name.slice(0, dot)} (${n})${name.slice(dot)}`}`, true);
+            mkdirSync(dirname(full), { recursive: true });
+            try {
+                writeFileSync(full, data, { flag: 'wx' });
+                return rel;
+            }
+            catch (e) {
+                if (e.code !== 'EEXIST')
+                    throw e;
+            }
+        }
+    }
     *walk(from) {
         const stack = [from];
         while (stack.length) {

@@ -66,7 +66,7 @@ export class UiServer {
             }
             res.writeHead(200, { ...headers, 'Content-Type': type }).end(data);
         });
-        this.wss = new WebSocketServer({ server: this.http, path: '/ui', maxPayload: 4 * 1024 * 1024, perMessageDeflate: false,
+        this.wss = new WebSocketServer({ server: this.http, path: '/ui', maxPayload: 70 * 1024 * 1024 /* a 50 MB file as base64 */, perMessageDeflate: false,
             verifyClient: ({ req }) => this.goodHost(req) && req.headers.origin === `http://127.0.0.1:${this.port}` });
         this.wss.on('connection', (s) => this.connect(s));
         this.wss.on('error', () => { });
