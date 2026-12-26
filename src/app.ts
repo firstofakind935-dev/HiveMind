@@ -11,6 +11,8 @@ import { LiveClient } from './live.js';
 import type { RelayLive } from './relay-live.js';
 import type { Relay } from './relay.js';
 import { buildPrompt } from './prompt.js';
+import { FileTools } from './mcp-files.js';
+import { MAX_FILE_BYTES } from './policy.js';
 import type { SyncEngine } from './sync.js';
 import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
 import { errorText, newId, oneLine, plainText } from './util.js';
@@ -422,6 +424,18 @@ export class HiveApp extends EventEmitter {
 
   readonly calls: { [K in keyof UiCalls]: (args: UiCalls[K]['args']) => Promise<UiCalls[K]['result']> } = {
     prompt: async ({ text, fixConflict }) => { this.startPrompt(String(text ?? ''), fixConflict === true); return null; },
+    addFile: async ({ name, data }) => {
+      this.idle();
+      if (typeof name !== 'string' || !name || typeof data !== 'string') throw new Error('Choose a file first.');
+      const bytes = Buffer.from(data, 'base64');
+      if (bytes.length > MAX_FILE_BYTES) throw new Error(`${name} is bigger than 50 MB.`);
+      const path = await this.engine.exclusive(async () => {
+        if (await this.engine.inMerge()) throw new Error('Settle the conflict first.');
+        try { return new FileTools(this.engine.folder).addNew(name, bytes); } catch (e) { throw new Error(`${name} was not added. ${errorText(e)}`); }
+      });
+      this.requestSync();
+      return { path };
+    },
     stop: async () => { this.running?.abort(); this.changed(); return null; },
     setAi: async ({ id }) => {
       this.idle();

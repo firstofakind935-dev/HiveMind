@@ -33,7 +33,7 @@ export function App() {
           {!state.approval && !state.conflict && state.whatsNew.length > 0 && <News items={state.whatsNew} run={run} />}
           {state.overflow && !state.aiRunning && <OverflowPanel state={state} run={run} />}
           <Console events={events} />
-          <PromptBox state={state} run={run} />
+          <PromptBox state={state} run={run} fail={setError} />
         </section>
         <aside>
           <div className="tabs" role="tablist">
@@ -163,12 +163,33 @@ function RunBlock({ list }: { list: ConsoleEvent[] }) {
   );
 }
 
-function PromptBox({ state, run }: { state: AppState; run: Run }) {
+const base64 = (f: File): Promise<string> => new Promise((ok, no) => {
+  if (f.size > 50 * 1024 * 1024) { no(new Error('too big')); return; }
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(',')[1] ?? '');
+  r.onerror = () => no(r.error);
+  r.readAsDataURL(f);
+});
+
+function PromptBox({ state, run, fail }: { state: AppState; run: Run; fail: (message: string) => void }) {
   const [text, setText] = useState('');
   const ai = state.ais.find((a) => a.id === state.currentAi);
   const held = state.approval ? 'Review the instruction files above first.' : state.conflict ? 'Settle the conflict above first.' : '';
+  const picker = useRef<HTMLInputElement>(null);
+  const [adding, setAdding] = useState(false);
+  const add = async (files: File[]) => {
+    setAdding(true);
+    for (const f of files) {
+      const data = await base64(f).catch(() => null);
+      if (data === null) { fail(`${f.name} can't be read, or is bigger than 50 MB.`); break; }
+      const added = await run('addFile', { name: f.name, data });
+      if (!added) break;
+      setText((t) => `${t}${t && !/\s$/.test(t) ? ' ' : ''}"${added.path}" `);
+    }
+    setAdding(false);
+  };
   const send = async () => {
-    if (!text.trim() || state.aiRunning || held) return;
+    if (!text.trim() || adding || state.aiRunning || held) return;
     if ((await run('prompt', { text })) === null) setText('');
   };
   return (
@@ -183,10 +204,12 @@ function PromptBox({ state, run }: { state: AppState; run: Run }) {
         </select>
         {ai && <ModelPick ai={ai} busy={state.aiRunning} run={run} />}
         <button type="button" disabled={state.aiRunning || !ai?.hasSession} onClick={() => void run('newChat', {})}>New chat</button>
+        <button type="button" disabled={state.aiRunning || adding || !!held} title="Copies files into this project. Everyone in it gets them." onClick={() => picker.current?.click()}>{adding ? 'Adding' : 'Add files'}</button>
+        <input ref={picker} type="file" multiple hidden aria-label="Files to add" onChange={(e) => { const files = [...e.target.files ?? []]; e.target.value = ''; void add(files); }} />
         <span className="hint">{state.waitingNotes ? `${state.waitingNotes} note${state.waitingNotes === 1 ? '' : 's'} from teammates' AIs will go with your next prompt.` : ai?.access === 'key' ? 'Paid by your API key.' : 'Everyone in the project can read your prompts.'}</span>
         {state.aiRunning
           ? <button type="button" className="stop" disabled={state.aiStopping} onClick={() => void run('stop', {})}>{state.aiStopping ? 'Stopping' : 'Stop my AI'}</button>
-          : <button className="go" disabled={!text.trim() || !!held}>Send</button>}
+          : <button className="go" disabled={!text.trim() || adding || !!held}>Send</button>}
       </div>
       {ai?.ready && <Usage ai={ai} run={run} />}
       {ai && !ai.ready && ai.message && <p className="strip"><span>{ai.message}</span><button type="button" onClick={() => void run('recheckAi', {})}>Check again</button></p>}

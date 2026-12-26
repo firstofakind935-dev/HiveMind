@@ -106,6 +106,8 @@ export interface AppState {
 /** Everything the local page may ask its own app to do. */
 export interface UiCalls {
   prompt: { args: { text: string; fixConflict?: boolean }; result: null };
+  /** Puts a file from this PC in the project. data is base64. */
+  addFile: { args: { name: string; data: string }; result: { path: string } };
   stop: { args: Record<string, never>; result: null };
   setAi: { args: { id: AiId }; result: null };
   /** Send only what changed, so two quick picks can't undo each other. null means the default. */

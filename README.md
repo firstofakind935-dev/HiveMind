@@ -112,9 +112,13 @@ Keys are saved in `.hivemind/keys.json` in your user folder, outside every proje
 
 Claude runs on a key stop at about $5 each; change that in Settings. Codex has no such limit, so set one in your OpenAI account.
 
+## Add files
+
+**Add files** copies files from your PC into the project's `files` folder and puts their names in your prompt. Everyone in the project gets them. Up to 50 MB each. Claude can look at pictures and PDFs. Codex only reads text files here.
+
 ## Model, effort and usage
 
-Next to your prompt box you can pick the **model** and the **effort** for each AI. They count from your next prompt, in the same chat. Teammates see which model you picked. If your plan lacks a model, the AI says so and you pick another.
+Next to your prompt box you can pick the **model** and the **effort** for each AI. For Claude, **Opus (newest)** moves to new versions by itself, and **Opus 5.5** stays on that version. They count from your next prompt, in the same chat. Teammates see which model you picked. If your plan lacks a model, the AI says so and you pick another.
 
 Below that you see how much of your account limits is used. Only you see this. It updates after each run. **Check now** is free for Codex. For Claude it sends one tiny message to its smallest model, because Claude only reports limits along with an answer. HiveMind never does that by itself.
 

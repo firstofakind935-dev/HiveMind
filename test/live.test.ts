@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -387,6 +387,20 @@ describe('API keys', () => {
     await expect(app.calls.overflow({ accept: true })).rejects.toThrow(/nothing to continue/);
     expect(ai.runs).toHaveLength(1);
     expect(() => new KeyStore(t.A, join(t.A, 'home')).set('fake', KEY)).toThrow(/smaller folder/);
+  });
+});
+
+describe('adding files', () => {
+  it('copies a file into the project for everyone, and never over another one', async () => {
+    const t = await team(); const { app } = t.ana;
+    const bytes = Buffer.from([0, 255, 1, 254, 13, 10]); const add = (name: string, data = bytes) => app.calls.addFile({ name, data: data.toString('base64') });
+    expect(await add('my photo.png')).toEqual({ path: 'files/my photo.png' });
+    expect(await add('my photo.png', Buffer.from('second'))).toEqual({ path: 'files/my photo (2).png' });
+    await until(() => has(t.B, 'files/my photo (2).png'), 'file at Ben');
+    expect(readFileSync(join(t.B, 'files/my photo.png')).equals(bytes)).toBe(true);
+    for (const bad of ['.env', 'id_rsa', '../../out.txt', 'a:b.txt', '']) await expect(add(bad), bad).rejects.toThrow();
+    expect(existsSync(join(t.A, '..', 'out.txt'))).toBe(false);
+    await expect(add('big.bin', Buffer.alloc(50 * 1024 * 1024 + 1))).rejects.toThrow(/50 MB/);
   });
 });
 
