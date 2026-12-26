@@ -4,3 +4,4 @@ dist/
 .env*
 installer/out/
 installer/node_modules/
+app/target/

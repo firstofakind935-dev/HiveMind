@@ -1,0 +1,45 @@
+[package]
+name = "hivemind"
+version = "1.0.0"
+edition = "2024"
+description = "HiveMind Queen Bee: HiveMind in one small program."
+publish = false
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ctrlc = { version = "3.5.4", features = ["termination"] }
+dunce = "1"
+if-addrs = "0.13"
+regex = "1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+url = "2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Shell"] }
+
+# The window. On Linux HiveMind opens in the browser.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd = "0.15"
+tao = "0.34"
+wry = "0.53"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
