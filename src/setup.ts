@@ -232,19 +232,23 @@ export class Setup extends EventEmitter {
       if (origin && !mine) throw new Error(`This folder already uses another repo: ${scrub(origin)}`);
       const max = this.options.maxSend ?? MAX_SEND;
       const tooLong = hasGit && await git.sha('HEAD') !== null && Number(await git.text(['rev-list', '--disk-usage', '--objects', 'HEAD'])) > max;
-      // Files that .gitignore skips but Git has anyway. After a fresh start nothing else would find them.
-      const kept: string[] = [];
+      const drop: string[] = [];
       if (tooLong) {
         // Checked before there is a group, and before anything in the folder changes.
         const at = await git.text(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFail: true });
         if (!at || (known?.branch && at !== known.branch)) throw new Error(`This folder is on another Git branch. Switch to "${known?.branch || 'main'}" and try again.`);
         if (await git.sha('MERGE_HEAD')) throw new Error('Settle the conflict first.');
+        // A sync finds all files again, except those that .gitignore skips but Git has. And Windows can't tell which files are programs.
+        const ignored = new Set(await git.list(['ls-files', '-z', '-c', '-i', '--exclude-standard']));
+        const files = (await git.list(['ls-files', '-z', '-s'])).map((line) => ({ mode: line.slice(0, 6), path: line.slice(line.indexOf('\t') + 1) }));
         let size = 0;
-        for (const path of await git.list(['ls-files', '-z', '-c', '-i', '--exclude-standard'])) {
+        for (const { mode, path } of files.sort((a, b) => Number(ignored.has(b.path)) - Number(ignored.has(a.path)))) {
           const st = lstatSync(join(folder, path), { throwIfNoEntry: false });
-          if (!st?.isFile() || blockedReason(path)) continue;
-          if (st.size > MAX_FILE_BYTES) warnings.push(`${path} is bigger than 50 MB, so friends don't get it.`);
-          else { kept.push(path); size += st.size; }
+          const canSync = st?.isFile() && mode.startsWith('100') && !blockedReason(path);
+          const fits = canSync && st.size <= MAX_FILE_BYTES;
+          if (fits && (ignored.has(path) || (mode === '100755' && size + st.size <= max))) { size += st.size; continue; }
+          drop.push(path);
+          if (canSync && !fits && ignored.has(path)) warnings.push(`${path} is bigger than 50 MB, so friends don't get it.`);
         }
         if (size > max) throw new Error('This project has too many big files that .gitignore skips but Git has. Take them out of Git, then try again.');
       }
@@ -252,7 +256,7 @@ export class Setup extends EventEmitter {
       return async () => {
         const relay = await Relay.create(plan.server!, plan.adminCode!, known?.userId ?? newId(8), name, this.home);
         if (plan.server) this.saveServer(plan.server, plan.adminCode!);
-        if (tooLong) await this.startFresh(new Git(folder, { name, email: `${relay.member}@hivemind.invalid` }), kept);
+        if (tooLong) await this.startFresh(new Git(folder, { name, email: `${relay.member}@hivemind.invalid` }), drop);
         // The history on this PC stays as a copy. Everything goes to the group with the first sync.
         if (origin) await this.pointTo(git, relay.url);
         return { as: 'relay', role: 'host', folder, name, relay };
@@ -299,9 +303,8 @@ export class Setup extends EventEmitter {
   }
 
   /** The next sync saves all files as one new start. The old history stays under refs/hivemind/old. */
-  private async startFresh(git: Git, kept: string[]): Promise<void> {
-    await git.run(['read-tree', '--empty']);
-    if (kept.length) await git.run(['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: kept.join('\0') });
+  private async startFresh(git: Git, drop: string[]): Promise<void> {
+    if (drop.length) await git.run(['update-index', '--force-remove', '-z', '--stdin'], { input: drop.join('\0') });
     const start = await git.text(['commit-tree', await git.text(['write-tree']), '-m', 'Start']);
     await git.run(['update-ref', `refs/hivemind/old/${Date.now()}`, 'HEAD']);
     await git.run(['update-ref', 'HEAD', start]);

@@ -138,7 +138,7 @@ export class SyncEngine extends EventEmitter {
 
   private async syncNow(): Promise<SyncStatus> {
     try {
-      if (!existsSync(this.folder)) throw new Error('The project folder is gone. Did it move, or get a new name? Put it back, or open it again from its new place.');
+      if (!existsSync(this.folder)) throw new Error('The project folder is gone. Did it move, or get a new name? Put it back, or wait a minute and open it again from its new place.');
       if (await this.inMerge()) { this.setStatus('conflict', 'Two people changed the same lines.'); return 'conflict'; }
       this.setStatus('syncing');
       await this.commitManual();
@@ -230,11 +230,11 @@ export class SyncEngine extends EventEmitter {
     const add: string[] = [];
     // The server takes only so much at once, so the rest waits for the next sync. Files the team already has go first.
     // shortcut: files staged or saved by hand with Git are not held back, so more than 250 MB of those still gets stuck.
-    let left = this.relay && candidates.size ? this.relay.maxSend - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
+    // Small steps, so one also gets through on a slow line before the time is up.
+    let left = this.relay && candidates.size ? Math.min(this.relay.maxSend, 64 * 1024 * 1024) - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
     const known = new Set(tracked.values());
     for (const path of [...candidates].sort((a, b) => Number(known.has(b)) - Number(known.has(a)))) {
-      let size = 0;
-      try { size = lstatSync(join(this.folder, path)).size; } catch { /* deleted */ }
+      const size = this.sizeOf(path);
       const reason = this.localProblem(path, tracked) ?? (size && size > left ? 'waits until the changes before it are sent' : null);
       if (reason) skipped.push({ path, reason });
       else { add.push(path); tracked.set(foldPath(path), path); left -= size; }
@@ -253,6 +253,8 @@ export class SyncEngine extends EventEmitter {
     const badPaths = new Set(bad.map((e) => e.path));
     return staged.map((e) => e.path).filter((p) => !badPaths.has(p));
   }
+
+  private sizeOf(path: string): number { try { return lstatSync(join(this.folder, path)).size; } catch { return 0; /* deleted */ } }
 
   private localProblem(path: string, tracked: Map<string, string>): string | null {
     if (path.endsWith('/')) return 'it is a separate Git repo';
@@ -605,6 +607,8 @@ export class SyncEngine extends EventEmitter {
       const staged = parseRaw(await this.git.list(['diff-index', '--cached', '--raw', '-z', '--no-renames', '--abbrev=40', 'HEAD']));
       if (!staged.length) return cancel('This change is already undone.');
       if (staged.some((e) => e.mode !== '000000' && entryProblem(e.mode, e.path))) return cancel('Undo would bring back a file that must not sync.');
+      const size = staged.reduce((n, e) => n + this.sizeOf(e.path), 0);
+      if (this.relay && size > this.relay.maxSend - await unsentBytes(this.git, await this.git.sha(this.remoteRef))) return cancel('This would bring back more than the server takes at once. Nothing was changed.');
       const { name, userId } = this.store.data;
       await this.commitWith(newRecord({
         user: name, userId, kind: 'undo', ai: null, prompt: null, status: 'done',

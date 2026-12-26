@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -356,6 +356,21 @@ describe('HiveMind server', () => {
     await a.share(); expect(a.s.state().ask!.lines.join()).toMatch(/too much history/); await a.s.calls.answer({ yes: true }); await a.synced();
     expect(sh(dir, 'rev-list', '--count', 'HEAD')).toBe('2'); expect(sh(dir, 'for-each-ref', '--format=%(objectname)', 'refs/hivemind/old')).toBe(before);
     expect(get(dir, 'keep.txt')).toBe('k');
+  }, 60_000);
+
+  it('keeps programs runnable after a fresh start, also from Windows', async () => {
+    const w = world(); const srv = await serve(w.root); const dir = long(w); put(w.root, 'Old/run.sh', 'x'); sh(dir, 'config', 'core.fileMode', 'false');
+    sh(dir, 'add', '-A'); sh(dir, 'update-index', '--chmod=+x', 'run.sh'); sh(dir, 'commit', '-qm', 'run');
+    const a = sharer(w, srv.url, dir); await a.share(); await a.s.calls.answer({ yes: true }); await a.synced();
+    expect(sh(dir, 'ls-files', '-s', 'run.sh')).toMatch(/^100755/);
+  }, 60_000);
+
+  it('does not undo a delete that is too big to send again', async () => {
+    const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const a = await host(w.root, srv.url); const dir = w.dir('a'); const { engine } = a.s; a.relay.maxSend = 240_000;
+    const all = [0, 1, 2, 3, 4, 5].map((i) => join(dir, `pic${i}.bin`)); for (const f of all) writeFileSync(f, randomBytes(48_000)); for (let i = 0; i < 3; i++) await engine.sync();
+    for (const f of all) rmSync(f); await engine.sync(); const { id } = engine.records().find((r) => r.files.length === 6)!;
+    await expect(engine.undo(id)).rejects.toThrow(/more than the server takes/); expect(existsSync(all[0]!)).toBe(false);
+    put(w.root, 'a/next.txt', 'n'); await engine.sync(); expect(engine.info).toMatchObject({ status: 'idle', unpushed: 0 });
   }, 60_000);
 
   it('keeps syncing after a fresh start with a file that is too big', async () => {
