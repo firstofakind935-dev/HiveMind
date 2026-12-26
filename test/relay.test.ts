@@ -374,6 +374,13 @@ describe('HiveMind server', () => {
     for (let i = 0; i < 3; i++) await engine.sync(); expect(engine.info).toMatchObject({ status: 'idle', skipped: [], unpushed: 0 });
   }, 60_000);
 
+  it('sends small files first, so what the AI does to them is its own change', async () => {
+    const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url); const { engine } = a.s; a.relay.maxSend = 240_000;
+    for (let i = 0; i < 8; i++) { put(w.root, `a/assets/pic${i}.bin`, ''); writeFileSync(join(w.root, 'a', 'assets', `pic${i}.bin`), randomBytes(48_000)); }
+    put(w.root, 'a/index.txt', 'mine'); await say(a.s.app, 'write index.txt better');
+    const last = engine.records().find((r) => r.kind === 'ai')!; expect(last.files).toEqual(['index.txt']); expect((await engine.diff(last.id)).undoable).toBe(true);
+  }, 60_000);
+
   it('does not undo a delete that is too big to send again', async () => {
     const w = world(); const srv = await serve(w.root, 0, { maxPackBytes: 250_000 }); const a = await host(w.root, srv.url); const dir = w.dir('a'); const { engine } = a.s; a.relay.maxSend = 240_000;
     const all = [0, 1, 2, 3, 4, 5].map((i) => join(dir, `pic${i}.bin`)); for (const f of all) writeFileSync(f, randomBytes(48_000)); for (let i = 0; i < 3; i++) await engine.sync();

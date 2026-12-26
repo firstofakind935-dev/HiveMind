@@ -231,15 +231,16 @@ export class SyncEngine extends EventEmitter {
     const tracked = new Map((candidates.size ? await this.git.list(['ls-files', '-z']) : []).map((p) => [foldPath(p), p]));
     const skipped: SyncInfo['skipped'] = [];
     const add: string[] = [];
-    // The server takes only so much at once, so the rest waits for the next sync. Files the team already has go first.
+    // The server takes only so much at once, so the rest waits for the next sync.
+    // Files the team already has go first, then small ones, so code and text rarely wait.
     // shortcut: files staged or saved by hand with Git are not held back, so more than 250 MB of those still gets stuck.
     // Small steps, so one also gets through on a slow line before the time is up. What an AI did stays together if it can.
     let left = this.relay && candidates.size ? Math.min(this.relay.maxSend, run ? Infinity : 64 * 1024 * 1024) - await unsentBytes(this.git, await this.git.sha(this.remoteRef)) : Infinity;
     const known = new Set(tracked.values());
     const held = run ? this.waiting : new Set<string>();
     this.waiting = new Set();
-    for (const path of [...candidates].sort((a, b) => Number(known.has(b)) - Number(known.has(a)))) {
-      const size = this.sizeOf(path);
+    const files = [...candidates].map((path) => ({ path, size: this.sizeOf(path) }));
+    for (const { path, size } of files.sort((a, b) => Number(known.has(b.path)) - Number(known.has(a.path)) || a.size - b.size)) {
       const problem = this.localProblem(path, tracked);
       const waits = !problem && (held.has(path) || (size > 0 && size > left));
       if (waits) this.waiting.add(path);
