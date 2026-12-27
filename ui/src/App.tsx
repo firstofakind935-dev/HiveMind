@@ -320,7 +320,7 @@ function Instructions({ state, run }: { state: AppState; run: Run }) {
   useEffect(() => { if (!dirty) void load(); }, [state.changes[0]?.id]);
   return (
     <div className="instructions">
-      <p>Goals and rules that every AI reads first.</p>
+      <p>Goals and rules that every AI reads first. The first AI you ask fills them in, and you can change them here.</p>
       <textarea aria-label="INSTRUCTIONS.md" spellCheck value={text} disabled={!file} onChange={(e) => { setText(e.target.value); setSaved(false); }} />
       <div className="row">
         <button className="go" disabled={!dirty || state.aiRunning || !!state.conflict} onClick={() => void run('saveInstructions', { text, hash: file!.hash }).then((r) => { if (r) { setFile({ text, hash: r.hash }); setSaved(true); } })}>Save and share</button>

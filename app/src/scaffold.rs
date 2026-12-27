@@ -15,6 +15,9 @@ Say what this project is for.
 - Don't undo a teammate's work unless asked.
 ";
 
+/// Nobody wrote the project's goals and rules yet. Git may have changed the line ends.
+pub fn is_template(folder: &Path) -> bool { std::fs::read_to_string(folder.join("INSTRUCTIONS.md")).is_ok_and(|t| t.replace("\r\n", "\n") == INSTRUCTIONS) }
+
 pub const AI_NOTE: &str = "<!-- hivemind -->
 This project is shared by several people through HiveMind.
 

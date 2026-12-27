@@ -15,6 +15,11 @@ Say what this project is for.
 - Don't undo a teammate's work unless asked.
 `;
 
+/** Nobody wrote the project's goals and rules yet. Git may have changed the line ends. */
+export function isTemplate(folder: string): boolean {
+  try { return readFileSync(join(folder, 'INSTRUCTIONS.md'), 'utf8').replace(/\r\n/g, '\n') === INSTRUCTIONS; } catch { return false; }
+}
+
 export const AI_NOTE = `<!-- hivemind -->
 This project is shared by several people through HiveMind.
 

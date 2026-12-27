@@ -84,6 +84,16 @@ describe('live team', () => {
     await until(() => [t.A, t.B].every((f) => get(f, 'x.txt') === 'ana\n' && get(f, 'y.txt') === 'ben\n'), 'both');
   });
 
+  it('has the first AI fill in the instructions, and no AI after that', async () => {
+    const t = await team(); const asked = 'still the empty template';
+    put(t.A, 'INSTRUCTIONS.md', get(t.A, 'INSTRUCTIONS.md').replace(/\n/g, '\r\n')); // as Git may leave it on Windows
+    await t.ana.app.calls.prompt({ text: 'write INSTRUCTIONS.md # Our goal' });
+    await until(() => !t.ana.app.state().aiRunning && t.a.info.unpushed === 0 && t.ana.ai.runs.length === 1, 'first run');
+    await t.ana.app.calls.prompt({ text: 'write x.txt x' }); await until(() => t.ana.ai.runs.length === 2, 'second run');
+    expect(t.ana.ai.runs.map((r) => r.prompt.includes(asked))).toEqual([true, false]);
+    await until(() => t.ben.app.state().approval !== null, 'the teammate is asked first');
+  });
+
   it('waits for a running AI before pulling', async () => {
     const t = await team();
     await t.ben.app.calls.prompt({ text: 'wait 1200\nwrite ben.txt x' });

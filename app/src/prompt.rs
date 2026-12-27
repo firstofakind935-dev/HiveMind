@@ -6,8 +6,9 @@ use crate::team::{quote, show_notes, show_team};
 
 const MAX_CHANGES: usize = 30;
 
-pub fn build_prompt(request: &str, changes: &[ChangeRecord], conflict: Option<&[ConflictFile]>, users: &[OnlineUser], notes: &[AiNote]) -> String {
+pub fn build_prompt(request: &str, changes: &[ChangeRecord], conflict: Option<&[ConflictFile]>, users: &[OnlineUser], notes: &[AiNote], template: bool) -> String {
     let mut parts = vec!["Before you start, read INSTRUCTIONS.md (project goals and rules) and CHANGES.md (what the team did). HiveMind saves and shares your edits by itself, so don't commit. Start your final answer with one plain line that says what you changed.".to_string()];
+    if template { parts.push("INSTRUCTIONS.md is still the empty template, so you are the first AI here. Fill it in as part of this run, also if the user only asks a question. Look through the project files and the user's request, then write down the goal, what the main folders and files are for, and the rules to follow. Keep the rules that are there. Stay under one page and write only what the files or the user show; leave out what you don't know.".into()) }
     if !changes.is_empty() {
         let mut lines: Vec<_> = changes.iter().take(MAX_CHANGES).map(|r| {
             let asked = r.prompt.as_ref().filter(|p| !p.is_empty()).map(|p| format!(" | asked: {}", quote(p, 200))).unwrap_or_default();

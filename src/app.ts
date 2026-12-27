@@ -13,6 +13,7 @@ import type { RelayLive } from './relay-live.js';
 import type { Relay } from './relay.js';
 import { buildPrompt } from './prompt.js';
 import { FileTools } from './mcp-files.js';
+import { isTemplate } from './scaffold.js';
 import { blockedReason, foldPath, MAX_FILE_BYTES } from './policy.js';
 import type { SyncEngine } from './sync.js';
 import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
@@ -370,7 +371,7 @@ export class HiveApp extends EventEmitter {
       const team = this.store.data.notes && this.live?.connected ? { users: this.teammates, notes: this.takeNotes() } : null;
       if (team) bridge = await this.openBridge(runId);
       const prompt = buildPrompt(onKey ? `Your last run was cut short by a usage limit. Check what is already done, then finish this:\n${text}` : text,
-        lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team);
+        lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team, !fix && isTemplate(this.engine.folder));
       const pick = this.store.data.models[adapter.id];
       const run = (session: string | null): Promise<AiResult> => adapter.run({
         model: pick?.model ?? null, effort: pick?.effort ?? null,

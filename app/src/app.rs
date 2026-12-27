@@ -398,7 +398,7 @@ impl HiveApp {
         }
         let request = if on_key { format!("Your last run was cut short by a usage limit. Check what is already done, then finish this:\n{text}") } else { text.into() };
         let conflict = self.i().conflict.clone().filter(|_| fix);
-        let prompt = build_prompt(&request, &since, conflict.as_deref(), &users, &notes);
+        let prompt = build_prompt(&request, &since, conflict.as_deref(), &users, &notes, !fix && crate::scaffold::is_template(self.engine.folder()));
         let heard = |kind: &str, t: &str| {
             say(kind, t);
             regex!(WRITES, r"^(?:Write|Edit|write|delete|write_file|edit_file|delete_file) (.+)$");

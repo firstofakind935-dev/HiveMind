@@ -145,6 +145,7 @@ On an API key you see what HiveMind used in this project: dollars for Claude, to
 ## Good to know
 
 - **Conflicts.** If two people change the same lines, sync stops and shows both. Pick one, edit, or ask your AI. Copies stay in Git under `refs/hivemind/backup/`.
+- **Instructions.** The first AI that gets a prompt in a project fills in `INSTRUCTIONS.md`: the goal, the main files and the rules. It does that only while the file is the untouched template. Edit it under **Instructions**.
 - **Instruction files.** Changes from others to `INSTRUCTIONS.md`, `CLAUDE.md` or `AGENTS.md` need your yes. If you keep yours, your version becomes the shared one.
 - **Hand edits** sync after 15 quiet seconds. If you edit while your AI is working, your edits are saved under its change.
 - **Undo** adds a new commit that reverses a change, for everyone.

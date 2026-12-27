@@ -169,7 +169,7 @@ fn act(what: &str, a: &Value) -> R<Value> {
         "parseRecord" => json!(crate::records::parse_record(&text("name"), &text("text"))),
         "buildPrompt" => {
             let changes: Vec<crate::records::ChangeRecord> = serde_json::from_value(a["changes"].clone())?;
-            json!(crate::prompt::build_prompt(&text("request"), &changes, None, &[], &[]))
+            json!(crate::prompt::build_prompt(&text("request"), &changes, None, &[], &[], false))
         }
         // ---- the AIs
         "stop" => { lock(&STOP).get_or_insert_default().stop(); Value::Null }
