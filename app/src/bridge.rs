@@ -70,10 +70,13 @@ pub fn run() -> R<()> {
     for line in std::io::stdin().lock().lines() {
         let m: Value = serde_json::from_str(&line?)?;
         if let Some(n) = m["answer"].as_u64() { if let Some(t) = lock(&ASKED).get_or_insert_default().get(&n) { let _ = t.send(m); } continue }
-        std::thread::spawn(move || {
+        // In order, as in ui.rs.
+        let now = m["args"]["name"] == "setModel";
+        let job = move || {
             let result = std::panic::catch_unwind(|| act(m["do"].as_str().unwrap_or(""), &m["args"])).unwrap_or_else(|_| fail("panic"));
             put(match result { Ok(v) => json!({ "id": m["id"], "result": v }), Err(e) => json!({ "id": m["id"], "error": e.to_string() }) });
-        });
+        };
+        if now { job() } else { std::thread::spawn(job); }
     }
     std::process::exit(0)
 }

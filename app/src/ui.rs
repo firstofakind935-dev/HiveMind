@@ -100,13 +100,16 @@ impl UiServer {
                 self.greet(&out);
             } else if m["type"] == "call" && m["id"].is_number() && m["name"].is_string() {
                 let (me, out) = (self.clone(), out.clone());
-                std::thread::spawn(move || {
+                // Two quick picks have to stay in order. The rest may take long, so it gets a thread.
+                let now = m["name"] == "setModel";
+                let job = move || {
                     let (name, none) = (m["name"].as_str().unwrap_or(""), json!({}));
                     let args = m.get("args").filter(|a| a.is_object()).unwrap_or(&none);
                     let app = lock(&me.app).clone();
                     let result = me.setup.as_ref().and_then(|s| s.call(name, args)).or_else(|| app.and_then(|a| a.call(name, args))).unwrap_or_else(|| fail("Unknown action."));
                     let _ = out.send(Out::Text(match result { Ok(v) => json!({ "type": "reply", "id": m["id"], "result": v }), Err(e) => json!({ "type": "reply", "id": m["id"], "error": e.to_string() }) }.to_string()));
-                });
+                };
+                if now { job() } else { std::thread::spawn(job); }
             }
             true
         });

@@ -16,7 +16,7 @@ const { parentPort, workerData: { exe, room } } = require('node:worker_threads')
 const flag = new Int32Array(room, 0, 2), text = new Uint8Array(room, 8), kids = new Map();
 parentPort.on('message', (m) => {
   if (m.env) {
-    const kid = spawn(exe, ['bridge'], { env: m.env, stdio: ['pipe', 'pipe', 'inherit'] }); kids.set(m.n, kid); kid.stdin.on('error', () => {});
+    const kid = spawn(exe, ['bridge'], { env: m.env, stdio: ['pipe', 'pipe', 'inherit'] }); Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); kids.set(m.n, kid); kid.stdin.on('error', () => {});
     kid.on('exit', (code) => parentPort.postMessage({ n: m.n, gone: String(code) }));
     createInterface({ input: kid.stdout }).on('line', (line) => {
       if (!line.startsWith('{"id":"now"')) { parentPort.postMessage({ n: m.n, line }); return; }
@@ -38,7 +38,12 @@ export class Rust {
   private readonly stops = new Map<number, AbortController>();
   adapters: any[] = [];
   pick: () => Promise<string | null> = async () => null;
-  constructor(env: Record<string, string> = {}) { all.set(this.n, this); worker.postMessage({ n: this.n, env: { ...process.env, ...env } }); }
+  constructor(env: Record<string, string> = {}) {
+    all.set(this.n, this); Atomics.store(flag, 0, 0);
+    worker.postMessage({ n: this.n, env: { ...process.env, ...env } });
+    // On Windows, a program that starts now also gets the pipes of one the test starts at the same moment, and that one then never ends. So wait.
+    if (Atomics.wait(flag, 0, 0, 20_000) === 'timed-out') throw new Error('Queen Bee did not start');
+  }
 
   call(what: string, args: object = {}): Promise<any> {
     const id = this.next++;

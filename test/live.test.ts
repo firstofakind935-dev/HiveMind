@@ -251,6 +251,16 @@ describe('local page', () => {
     expect(await index.text()).not.toContain(t.ui.token);
     for (const p of ['/..%2f..%2fpackage.json', '/%2e%2e/cli.js', '/..%5c..%5cpackage.json']) expect((await fetch(`${t.good}${p}`)).status).toBe(404);
   });
+  it('keeps quick picks in order', async () => {
+    const t = await page(); const c = await t.connect(t.good, t.ui.token);
+    await until(() => !t.app.state().aiRunning && t.app.state().ais[0]!.models.length === 2, 'models');
+    for (let i = 0; i < 20; i++) {
+      const say = (id: number, args: object) => c.s.send(JSON.stringify({ type: 'call', id, name: 'setModel', args: { id: 'fake', ...args } }));
+      say(100 + 3 * i, { model: null, effort: null }); say(101 + 3 * i, { model: 'smart' }); say(102 + 3 * i, { effort: 'max' });
+      await until(() => c.got.filter((m) => m.type === 'reply' && m.id !== 1).length === 3 * i + 3, 'replies');
+      expect(t.app.state().ais[0]).toMatchObject({ model: 'smart', effort: 'max' });
+    }
+  });
   it('saves instructions, but not over a newer version', async () => {
     const t = await page();
     const { hash } = await t.app.calls.getInstructions({});
