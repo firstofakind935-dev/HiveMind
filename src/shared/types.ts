@@ -163,6 +163,8 @@ export interface SetupState {
   server: string | null;
   /** Only in the desktop app. */
   update: UpdateState | null;
+  /** Only in the desktop app. on: this is Queen Bee, the version in Rust. ready: the switch can work here. */
+  queen: { on: boolean; ready: boolean } | null;
 }
 export interface SetupCalls {
   chooseFolder: { args: SetupPlan; result: null };
@@ -176,5 +178,7 @@ export interface SetupCalls {
   deleteGroup: { args: Record<string, never>; result: null };
   checkUpdate: { args: Record<string, never>; result: null };
   installUpdate: { args: Record<string, never>; result: null };
+  /** From regular HiveMind to Queen Bee, or back. Restarts into the other one. */
+  switchEdition: { args: Record<string, never>; result: null };
   quit: { args: Record<string, never>; result: null };
 }

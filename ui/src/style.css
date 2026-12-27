@@ -164,6 +164,7 @@ input:not([type=checkbox], [type=radio]) { flex: 1; min-width: 90px; min-height:
 .setup main { flex: 1; }
 .setup .via { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 20px; }
 .setup footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px 28px 16px; color: var(--soft); font-size: 14px; }
+.setup footer .edition { margin-left: auto; }
 .setup h1 { font-size: clamp(32px, 4.4vw, 50px); line-height: 1.04; font-weight: 780; letter-spacing: -.03em; text-wrap: balance; }
 .setup a { color: inherit; }
 .ways { display: grid; gap: 16px; }

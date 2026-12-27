@@ -6,7 +6,7 @@ import type { UpdateState } from './shared/types.js';
 import { errorText } from './util.js';
 
 const REPO = 'https://github.com/firstofakind935-dev/HiveMind.git';
-const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+export const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 
 export function newer(a: string, b: string): boolean {
   const [x, y] = [a, b].map((v) => v.split('.').map(Number)) as [number[], number[]];
@@ -92,7 +92,7 @@ export class Updater extends EventEmitter {
 }
 
 /** Virus scanners on Windows hold new files for a moment. */
-async function moveFolder(from: string, to: string): Promise<void> {
+export async function moveFolder(from: string, to: string): Promise<void> {
   for (let i = 0; ; i++) {
     try { renameSync(from, to); return; } catch (e) { if (i >= 20) throw e; await new Promise((r) => setTimeout(r, 250)); }
   }

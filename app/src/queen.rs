@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const FEED: &str = "https://raw.githubusercontent.com/firstofakind935-dev/HiveMind/main/queen.json";
+const FEED: &str = "https://github.com/firstofakind935-dev/HiveMind/releases/latest/download/queen.json";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FILE: &str = if cfg!(windows) { "HiveMind Queen Bee.exe" } else { "hivemind-queen-bee" };
 const PLATFORM: &str = if cfg!(windows) { "win32-x64" } else if cfg!(target_os = "macos") { "darwin-arm64" } else { "linux-x64" };
@@ -32,7 +32,7 @@ impl Updater {
     pub fn new(home: PathBuf) -> Self { Updater { home, look: Mutex::new(Look { status: "idle", ..Default::default() }), one: Mutex::default(), on: Mutex::default() } }
     pub fn state(&self) -> Value { let l = lock(&self.look); json!({ "version": VERSION, "status": l.status, "found": l.found.as_ref().map(|f| &f.version), "problem": l.problem }) }
     /// For the button that goes back.
-    pub fn queen(&self) -> Value { json!({ "on": true, "ready": !edition(&self.home).regular.is_empty(), "version": VERSION }) }
+    pub fn queen(&self) -> Value { json!({ "on": true, "ready": !edition(&self.home).regular.is_empty() }) }
     fn set(&self, status: &'static str, problem: &str) { { let mut l = lock(&self.look); l.status = status; l.problem = problem.into(); } let on = lock(&self.on).clone(); if let Some(on) = on { on() } }
 
     /// A quiet check never complains.

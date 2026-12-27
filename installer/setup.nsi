@@ -147,6 +147,7 @@ Section Uninstall
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   RMDir /r "$PROFILE\.hivemind\updates"
+  RMDir /r "$PROFILE\.hivemind\queen"
   Delete "$DESKTOP\HiveMind.lnk"
   Delete "$SMPROGRAMS\HiveMind.lnk"
   DeleteRegKey HKCU "${KEY}"

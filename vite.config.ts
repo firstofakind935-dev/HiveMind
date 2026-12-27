@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** QUEEN=all or QUEEN=mixed runs the same tests on the Rust engine: npm run test:queen. */
+/** QUEEN=all or QUEEN=mixed runs the same tests on the Rust engine. See test/queen/bridge.ts. */
 const queen = { name: 'queen', enforce: 'pre' as const, resolveId(to: string, from?: string) {
   const name = /^\.\.\/src\/(.+)\.js$/.exec(to)?.[1];
   const file = join(process.cwd(), 'test', 'queen', `${name}.ts`);

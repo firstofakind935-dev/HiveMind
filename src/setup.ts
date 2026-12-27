@@ -1,3 +1,4 @@
+import type { Queen } from './queen.js';
 import type { Updater } from './update.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ import { checkRepoUrl, sameRepo } from './sync.js';
 import { errorText, findCommand, isInside, newId, oneLine, scrub } from './util.js';
 
 interface Saved { name: string; projects: { folder: string; bind: string | null }[] }
-interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void; updater?: Updater; restart?: () => void; /** Tests lower this. */ maxSend?: number }
+interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void; updater?: Updater; queen?: Queen; restart?: () => void; /** Tests lower this. */ maxSend?: number }
 
 const CLOUD = /^(onedrive|dropbox|google drive|googledrive|my drive|icloud ?drive|mobile documents|cloudstorage|box)\b/i;
 const BIG_FOLDERS = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos', 'movies', 'library', 'appdata', 'applications', 'public'];
@@ -64,6 +65,7 @@ export class Setup extends EventEmitter {
     super();
     this.home = options.home ?? hivemindHome();
     options.updater?.on('change', () => this.changed());
+    if (options.queen?.failed()) this.problem = 'Queen Bee did not start, so this is regular HiveMind. Your projects are fine.';
     let saved: Partial<Saved> = {};
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<Saved>; } catch { /* first start */ }
     let user = '';
@@ -89,6 +91,7 @@ export class Setup extends EventEmitter {
       addresses: lanAddresses().map((ip) => ({ ip, tailscale: isTailscale(ip) })).sort((a, b) => Number(b.tailscale) - Number(a.tailscale)),
       server: this.server()?.address ?? null,
       update: this.options.updater?.state() ?? null,
+      queen: this.options.queen?.state() ?? null,
     };
   }
   /** Kept apart from the project list, and readable only by this user. */
@@ -156,6 +159,14 @@ export class Setup extends EventEmitter {
       if (!this.options.updater) throw new Error('Updates only work in the desktop app.');
       this.step('Updating HiveMind. It restarts by itself');
       try { await this.options.updater.install(); } catch (e) { this.step(null); throw e; }
+      this.options.restart?.();
+      return null;
+    },
+    switchEdition: async () => {
+      this.free();
+      if (!this.options.queen?.state()!.ready) throw new Error('Queen Bee only works in the desktop app.');
+      this.step('Getting Queen Bee. HiveMind restarts by itself');
+      try { await this.options.queen.choose(); } catch (e) { this.step(null); throw e; }
       this.options.restart?.();
       return null;
     },

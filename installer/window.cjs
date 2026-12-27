@@ -4,7 +4,9 @@
 const { app, BrowserWindow, Menu, dialog, screen, shell, session } = require('electron');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const { join } = require('node:path');
+const { homedir } = require('node:os');
+const { join, resolve } = require('node:path');
+const handOver = require('./queen.cjs');
 
 let boot;
 let win = null;
@@ -19,7 +21,7 @@ module.exports = (from) => {
   app.on('activate', show);
   app.on('window-all-closed', quit);
   app.on('before-quit', (e) => { if (engine) { e.preventDefault(); quit(); } });
-  app.whenReady().then(start).catch(fail);
+  app.whenReady().then(async () => { if (await handOver(resolve(process.env.HIVEMIND_HOME ?? join(homedir(), '.hivemind')))) { boot.works(); app.quit(); } else start(); }).catch(fail);
 };
 
 function show() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
@@ -33,7 +35,7 @@ function start() {
 
   let said = '';
   engine = spawn(boot.node, [join(__dirname, 'dist', 'cli.js'), 'start', '--shell'], {
-    env: { ...process.env, HIVEMIND_BASE: String(boot.base) }, cwd: app.getPath('home'), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    env: { ...process.env, HIVEMIND_BASE: String(boot.base), HIVEMIND_APP: JSON.stringify(app.isPackaged ? [process.execPath] : [process.execPath, app.getAppPath()]) }, cwd: app.getPath('home'), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   engine.stdin.on('error', () => {});
   engine.stderr.on('data', (d) => { said = (said + d).slice(-2000); });
   engine.on('error', fail);

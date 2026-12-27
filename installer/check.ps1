@@ -100,6 +100,21 @@ Wait-For 'HiveMind to quit' { !(Test-Path $running) -and !(Engines) -and !(Get-P
 Start-Sleep 2
 'Went back from two broken updates'
 
+# The switch to Queen Bee and back, with a pretend GitHub. HiveMind.exe opens Queen Bee by itself after the restart.
+$env:HIVEMIND_QUEEN_FEED = 'http://127.0.0.1:8899/queen.json'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9334'
+Start-Process $exe '--remote-debugging-port=9333'
+$page = Start-Process node "installer\check-queen.mjs `"$((Get-Item HiveMind-Queen-Bee-win32-x64.exe).FullName)`" `"$shots`"" -PassThru -NoNewWindow
+$null = $page.Handle
+$window = Wait-For 'the folder window of Queen Bee' { if ($page.HasExited) { throw 'The Queen Bee check ended early' }; Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' } 90
+Start-Sleep 1; Shot 'queen-folder-window'
+[Hive.Win]::PostMessageW([Hive.Win]::GetDlgItem([IntPtr]$window.Current.NativeWindowHandle, 2), 0xF5, 0, 0) | Out-Null
+if (!$page.WaitForExit(90000)) { Shot 'failed'; throw 'The Queen Bee check hangs' }
+if ($page.ExitCode -ne 0) { Shot 'failed'; throw 'The Queen Bee check failed' }
+Wait-For 'HiveMind to quit' { !(Test-Path $running) -and !(Engines) -and !(Get-Process HiveMind* -ErrorAction SilentlyContinue) } | Out-Null
+Start-Sleep 2
+'Upgraded to Queen Bee and went back'
+
 $p = Start-Process "$dir\uninstall.exe" '/S' -PassThru -Wait
 Wait-For 'removal' { !(Test-Path "$dir") -and !(Test-Path $link) } | Out-Null
 if (!(Test-Path "$project\index.html") -or !(Get-ChildItem "$env:USERPROFILE\.hivemind\history")) { throw 'Removing HiveMind touched the project' }

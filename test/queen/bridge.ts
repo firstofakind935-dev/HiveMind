@@ -1,6 +1,7 @@
 // Runs the tests of regular HiveMind against Queen Bee, the Rust engine in ../../app (see vite.config.ts).
 //   QUEEN=all    every person uses Queen Bee
 //   QUEEN=mixed  people in one group use different versions, so both have to understand each other
+// First: npm run build && cargo build --features bridge --manifest-path app/Cargo.toml
 // Each module here stands in for the one in src with the same name. app/src/bridge.rs is the other side.
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';

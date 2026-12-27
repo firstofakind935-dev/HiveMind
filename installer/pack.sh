@@ -7,7 +7,7 @@ to="${1:?Where to?}"
 rm -rf dist; npm run build
 rm -rf "$to"; mkdir -p "$to/node_modules"
 cp -r dist "$to/"
-cp installer/window.cjs "$to/"
+cp installer/window.cjs installer/queen.cjs "$to/"
 # The page is already built, so "ws" is the only package the app needs.
 cp -r node_modules/ws "$to/node_modules/"
 node -e '

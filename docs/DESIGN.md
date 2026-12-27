@@ -24,6 +24,8 @@ used through its official CLI and their own login, or an API key if they choose.
 | `src/team.ts`, `src/mcp-team.ts` | Notes between AIs: the app's side and the AI's tools |
 | `src/mcp-files.ts` | File tools given to Codex in place of a shell |
 | `ui/` | React page |
+| `app/` | HiveMind Queen Bee: the engine and the window in Rust, with the page from `ui/` inside |
+| `src/queen.ts`, `installer/queen.cjs` | Gets Queen Bee, and opens it at the start |
 
 ## Decisions
 
@@ -79,4 +81,9 @@ used through its official CLI and their own login, or an API key if they choose.
 - **Updates** (`src/update.ts`) come from the `update` folder on `main`, fetched with the user's own Git login. HiveMind never
   sees that login. Quiet checks never open a login window, and nothing installs without a click. A new version goes next to the old
   one, and `installer/shell/boot.cjs` starts the newest that works. Electron and Node.js only change with a new setup file.
+- **Queen Bee** (`app/`) speaks the same protocols and writes the same files as `src/`, so both can take turns in one folder and work in
+  one group. The tests in `test/` run on both, alone and mixed (`test/queen`). The desktop icon always starts Electron first. When
+  `~/.hivemind/queen/edition.json` says so, `installer/queen.cjs` starts Queen Bee, waits until its window is up, and ends. If it does not
+  come up, the version before it gets a try, then regular HiveMind. The download comes from the newest GitHub release over https, and
+  its checksum from the same release: that catches broken downloads, not someone who took over the repo. The programs are not signed.
 - **Installer** is per user, without admin rights, and carries its own Node.js. Removing it leaves projects and history alone.

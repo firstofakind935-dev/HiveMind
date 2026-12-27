@@ -26,9 +26,13 @@ Close the window to quit. If your AI is still working, HiveMind asks first.
 
 **Updates:** HiveMind looks for a new version when it starts and every 6 hours. When there is one, the start page shows **Update now**: it installs and restarts by itself. If a new version can't start, HiveMind goes back to the one before.
 
+**Queen Bee:** HiveMind Queen Bee is the same HiveMind written in Rust: one small program in place of Electron and Node.js. Press **Upgrade to Queen Bee** on the start page and HiveMind gets it and restarts into it. From then on your HiveMind icon opens Queen Bee. **Back to regular HiveMind** takes you back any time. Both use the same projects, keys and groups, and people in one group can use different ones. If Queen Bee can't start, regular HiveMind opens.
+
 The app is a window (Electron) around the same page that `hivemind` opens in a browser on a Mac.
 
 **Make a release:** raise `version` in `package.json`, push, and wait for green tests. Then run `installer/pack.sh update`, `git add -f update`, commit and push to `main`. Anyone who can push to `main` can change what runs on everyone's PC after they click **Update now**, so give that access only to people you trust.
+
+**Release Queen Bee:** raise `version` in `app/Cargo.toml`, push, wait for green tests, then push the tag `queen-v<version>`. GitHub Actions builds and tests it again and makes the release that everyone's **Upgrade** and **Update now** use. Whoever can push tags can change what runs on those PCs.
 
 The setup file is made by `installer/build.sh`. GitHub Actions builds and tests one for every push (Actions, newest run, **HiveMind-Setup**).
 

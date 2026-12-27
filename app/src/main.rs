@@ -43,7 +43,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
         say(&format!("HiveMind: {e}"));
-        #[cfg(any(windows, target_os = "macos"))] if args.is_empty() || args[0] == "start" { window::problem(&e.to_string()) }
+        #[cfg(any(windows, target_os = "macos"))] if args.is_empty() || args[0] == "start" && !args.iter().any(|a| a == "--handover") { window::problem(&e.to_string()) }
         std::process::exit(1);
     }
 }

@@ -79,8 +79,53 @@ jobs:
           name: HiveMind-Setup
           path: installer/out/HiveMind-Setup.exe
 
+  # HiveMind Queen Bee, the version in Rust (app/).
+  queen:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x64, file: hivemind }
+          - { os: windows-latest, name: win32-x64, file: hivemind.exe }
+          - { os: macos-latest, name: darwin-arm64, file: hivemind }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      # The program must not need the Visual C++ files, which many PCs lack.
+      RUSTFLAGS: ${{ matrix.name == 'win32-x64' && '-C target-feature=+crt-static' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm install -g @openai/codex@0.180.0
+      - run: npm run build
+      - run: cargo build --locked --features bridge
+        working-directory: app
+      - run: cargo test --locked --features bridge
+        working-directory: app
+      - run: npx vitest run test/switch.test.ts --reporter=verbose
+      # The tests of regular HiveMind, on the Rust engine: alone, and in one group with regular HiveMind.
+      - run: QUEEN=all npx vitest run --reporter=verbose
+        timeout-minutes: 10
+      - run: QUEEN=mixed npx vitest run --reporter=verbose test/live.test.ts test/relay.test.ts test/setup.test.ts test/sync.test.ts
+        timeout-minutes: 10
+      - run: cargo build --locked --release && mv target/release/${{ matrix.file }} "HiveMind-Queen-Bee-${{ matrix.name }}${{ matrix.name == 'win32-x64' && '.exe' || '' }}"
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: queen-${{ matrix.name }}
+          path: app/HiveMind-Queen-Bee-*
+
   installer-check:
-    needs: installer
+    needs: [installer, queen]
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -90,12 +135,37 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: HiveMind-Setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: queen-win32-x64
       - run: npm ci --ignore-scripts --prefix installer
       - run: installer\check.ps1 .\HiveMind-Setup.exe
         shell: powershell
-        timeout-minutes: 5
+        timeout-minutes: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installer-screenshots
           path: shots
+
+  # Pushing a tag such as queen-v1.0.0 gives this Queen Bee to everyone who upgrades or updates.
+  queen-release:
+    if: startsWith(github.ref, 'refs/tags/queen-v')
+    needs: [test, server, queen, installer-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: queen-*
+          path: files
+          merge-multiple: true
+      - run: node installer/queen-feed.mjs files
+      - run: gh release create "$GITHUB_REF_NAME" files/* --title "HiveMind Queen Bee ${GITHUB_REF_NAME#queen-v}" --notes "Upgrade from the start page of HiveMind." --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

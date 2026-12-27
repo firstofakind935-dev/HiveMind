@@ -34,7 +34,7 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
 
   return (
     <div className="setup">
-      <header><img src="/icon.svg" alt="" width="34" /><b>HiveMind</b><button onClick={() => { setQuitting(true); void run('quit', {}); }}>Quit HiveMind</button></header>
+      <header><img src="/icon.svg" alt="" width="34" /><b>{setup.queen?.on ? 'HiveMind Queen Bee' : 'HiveMind'}</b><button onClick={() => { setQuitting(true); void run('quit', {}); }}>Quit HiveMind</button></header>
       <main>
         <section className="ways">
           <h1>Choose a folder and start building</h1>
@@ -102,7 +102,9 @@ export function Setup({ setup, stopped }: { setup: SetupState; stopped: boolean 
       </main>
       {setup.update && <footer><span>Version {setup.update.version}</span>
         <button disabled={busy || stopped || setup.gitMissing || setup.update.status === 'checking'} onClick={() => void run('checkUpdate', {})}>{setup.update.status === 'checking' ? 'Checking' : 'Check for updates'}</button>
-        <span role="status">{setup.update.problem || (setup.update.status === 'latest' ? 'You have the newest version.' : '')}</span></footer>}
+        <span role="status">{setup.update.problem || (setup.update.status === 'latest' ? 'You have the newest version.' : '')}</span>
+        {setup.queen?.ready && <button className="edition" disabled={busy || stopped || setup.ask !== null} title={setup.queen.on ? 'Your projects, keys and groups stay.' : 'The same HiveMind, smaller and faster. You can go back any time. Your projects, keys and groups stay.'}
+          onClick={() => void run('switchEdition', {})}>{setup.queen.on ? 'Back to regular HiveMind' : 'Upgrade to Queen Bee'}</button>}</footer>}
     </div>
   );
 }
