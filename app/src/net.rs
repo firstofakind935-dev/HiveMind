@@ -57,7 +57,7 @@ pub fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut raw = vec![];
     let mut part = [0; 4096];
     let end = loop {
-        let n = stream.read(&mut part).ok().filter(|n| *n > 0)?;
+        let n = match stream.read(&mut part) { Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue, n => n.ok().filter(|n| *n > 0)? };
         raw.extend_from_slice(&part[..n]);
         if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") { break i + 4 }
         if raw.len() > 32 * 1024 { return None }
@@ -182,6 +182,8 @@ pub fn connect(address: &str, headers: &[(&str, &str)], max: usize) -> Result<We
     }
 }
 
+/// The system may stop a wait at any moment. That says nothing about the connection.
+fn interrupted(e: &tungstenite::Error) -> bool { matches!(e, tungstenite::Error::Io(e) if e.kind() == std::io::ErrorKind::Interrupted) }
 /// Runs a connection until it ends. `hear` returns false to end it. Without a sign of life for `quiet`, it ends too.
 /// With `ping`, this side asks for that sign.
 pub fn run<S: Turns>(mut ws: WebSocket<S>, out: mpsc::Receiver<Out>, quiet: Duration, ping: bool, mut hear: impl FnMut(Heard) -> bool) {
@@ -190,14 +192,16 @@ pub fn run<S: Turns>(mut ws: WebSocket<S>, out: mpsc::Receiver<Out>, quiet: Dura
     let mut code = 1006;
     'open: loop {
         for o in out.try_iter() {
-            let sent = match o {
+            let mut sent = match o {
                 Out::Text(t) => ws.send(Message::text(t)),
                 Out::Close(c) => { let _ = ws.close(Some(CloseFrame { code: c.into(), reason: "".into() })); let _ = ws.flush(); std::thread::sleep(Duration::from_millis(50)); break 'open }
                 Out::Drop => break 'open,
             };
+            // The rest is still in line, so go on with it.
+            while sent.as_ref().is_err_and(interrupted) { sent = ws.flush() }
             if sent.is_err() { break 'open }
         }
-        if ping && asked.elapsed() > Duration::from_secs(20) { asked = Instant::now(); if ws.send(Message::Ping(vec![].into())).is_err() { break } }
+        if ping && asked.elapsed() > Duration::from_secs(20) { asked = Instant::now(); if ws.send(Message::Ping(vec![].into())).is_err_and(|e| !interrupted(&e)) { break } }
         match ws.read() {
             Ok(m) => {
                 heard = Instant::now();
@@ -207,6 +211,7 @@ pub fn run<S: Turns>(mut ws: WebSocket<S>, out: mpsc::Receiver<Out>, quiet: Dura
                     _ => {}
                 }
             }
+            Err(e) if interrupted(&e) => {}
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => if heard.elapsed() > quiet { break },
             Err(_) => break,
         }
@@ -221,4 +226,30 @@ impl Outbox {
     pub fn open(&self) -> mpsc::Receiver<Out> { let (s, r) = mpsc::channel(); *lock(&self.0) = Some(s); r }
     pub fn shut(&self) { *lock(&self.0) = None }
     pub fn send(&self, o: Out) { if let Some(s) = &*lock(&self.0) { let _ = s.send(o); } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tungstenite::protocol::Role;
+
+    /// A stream that the system interrupts at every other step.
+    struct Shaky { from: std::io::Cursor<Vec<u8>>, to: Arc<Mutex<Vec<u8>>>, odd: bool }
+    impl Shaky { fn step(&mut self) -> std::io::Result<()> { self.odd = !self.odd; if self.odd { Err(std::io::ErrorKind::Interrupted.into()) } else { Ok(()) } } }
+    impl Read for Shaky { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { self.step()?; self.from.read(b) } }
+    impl Write for Shaky { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.step()?; let n = b.len().min(3); self.to.lock().unwrap().extend(&b[..n]); Ok(n) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+    impl Turns for Shaky { fn turn(&self) -> std::io::Result<()> { Ok(()) } }
+
+    #[test]
+    fn an_interrupted_wait_keeps_the_connection() {
+        let to = Arc::new(Mutex::new(vec![]));
+        let ws = WebSocket::from_raw_socket(Shaky { from: std::io::Cursor::new(b"\x81\x02hi\x81\x02yo".to_vec()), to: to.clone(), odd: false }, Role::Client, None);
+        let (send, queue) = mpsc::channel();
+        send.send(Out::Text("hello there".into())).unwrap();
+        let mut got = vec![];
+        run(ws, queue, Duration::from_secs(5), false, |h| { if let Heard::Text(t) = h { got.push(t) } true });
+        assert_eq!(got, ["hi", "yo"]);
+        assert_eq!(to.lock().unwrap().len(), 2 + 4 + 11);
+    }
 }
