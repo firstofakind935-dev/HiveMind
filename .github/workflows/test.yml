@@ -170,6 +170,9 @@ jobs:
           path: files
           merge-multiple: true
       - run: node installer/queen-feed.mjs files
-      - run: gh release create "$GITHUB_REF_NAME" files/* --title "HiveMind Queen Bee ${GITHUB_REF_NAME#queen-v}" --notes "Upgrade from the start page of HiveMind." --verify-tag
+      # Making the tag on GitHub's website makes the release too, so then only the files are missing.
+      - run: |
+          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --title "HiveMind Queen Bee ${GITHUB_REF_NAME#queen-v}" --notes "Upgrade from the start page of HiveMind." --verify-tag
+          gh release upload "$GITHUB_REF_NAME" files/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
