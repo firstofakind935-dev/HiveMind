@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod ai; mod app; mod git; mod keys; mod live; mod lock; mod net; mod policy; mod prompt; mod queen; mod records; mod relay;
-mod scaffold; mod session; mod setup; mod state; mod sync; mod team; mod tools; mod ui; mod util;
+mod scaffold; mod session; mod setup; mod state; mod sync; mod team; mod terminal; mod tools; mod ui; mod util;
 #[cfg(feature = "bridge")] mod bridge;
 #[cfg(any(windows, target_os = "macos"))] mod window;
 
@@ -116,6 +116,8 @@ pub trait Shell: Send + Sync {
     fn show(&self);
     fn pick(&self, cancel: &Cancel) -> R<Option<PathBuf>>;
     fn quit(&self);
+    /// The browser in the window. None: there is no window.
+    fn browse(&self) -> Option<Box<dyn Fn(Value) + Send + Sync>> { None }
 }
 
 /// Everything behind the window: the start page and what it opened.
@@ -125,8 +127,9 @@ impl Behind {
         let home = keys::hivemind_home();
         let updater = Arc::new(Updater::new(home.clone()));
         let again = Arc::new(AtomicBool::new(false));
+        let browse = shell.browse();
         let (s1, s2, s3, a) = (shell.clone(), shell.clone(), shell, again.clone());
-        let setup = Setup::new(Options { adapters: ai::all(), home: home.clone(), updater: Some(updater.clone()), pick: Box::new(move |c| s1.pick(c)),
+        let setup = Setup::new(Options { browse, adapters: ai::all(), home: home.clone(), updater: Some(updater.clone()), pick: Box::new(move |c| s1.pick(c)),
             // A short wait, so the page still gets its answer.
             quit: Box::new(move |start| { if start { a.store(true, Ordering::SeqCst) } let s = s2.clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(100)); s.quit() }); }) });
         let (ui, url) = UiServer::open(Some(setup.clone()), None, ui_port, Box::new(move || s3.show()))?;

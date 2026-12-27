@@ -153,7 +153,7 @@ fn act(what: &str, a: &Value) -> R<Value> {
         // ---- start page, live server, page
         "setup" => {
             let pick = |_: &Cancel| Ok(ask_test(json!({ "pick": true })).1.recv().ok().and_then(|m| m["path"].as_str().map(PathBuf::from)));
-            held(|h| h.setup = Some(Setup::new(Options { adapters: mine(), home: path("home"), pick: Box::new(pick), quit: Box::new(|_| ()), updater: None }))); Value::Null
+            held(|h| h.setup = Some(Setup::new(Options { adapters: mine(), home: path("home"), pick: Box::new(pick), quit: Box::new(|_| ()), updater: None, browse: None }))); Value::Null
         }
         "setupState" => held(|h| h.setup.clone()).ok_or_else(|| err("no setup"))?.state(),
         "setupCall" => known(held(|h| h.setup.clone()).ok_or_else(|| err("no setup"))?.call(&text("name"), &a["args"]))?,

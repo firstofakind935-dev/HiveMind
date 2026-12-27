@@ -24,6 +24,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      # The terminal's package has ready-made parts for Windows and Mac only.
+      - if: runner.os == 'Linux'
+        run: npm rebuild node-pty
       # The real Codex program, tested against a pretend model. No login is used.
       - run: npm install -g @openai/codex@0.180.0
       - run: npm run typecheck
@@ -105,6 +108,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      # The terminal's package has ready-made parts for Windows and Mac only.
+      - if: runner.os == 'Linux'
+        run: npm rebuild node-pty
       - run: npm install -g @openai/codex@0.180.0
       - run: npm run build
       - run: cargo build --locked --features bridge
@@ -121,6 +127,16 @@ jobs:
         timeout-minutes: 10
       - run: cargo build --locked --release && mv target/release/${{ matrix.file }} "HiveMind-Queen-Bee-${{ matrix.name }}${{ matrix.name == 'win32-x64' && '.exe' || '' }}"
         working-directory: app
+      # The browser in the real window. installer/check.ps1 does the same on Windows.
+      - if: runner.os == 'macOS'
+        run: node installer/check-mac.mjs "$PWD/app/HiveMind-Queen-Bee-darwin-arm64" mac-window.png
+        timeout-minutes: 3
+      - if: ${{ !cancelled() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-screenshot
+          path: mac-window.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: queen-${{ matrix.name }}
@@ -145,7 +161,7 @@ jobs:
       - run: npm ci --ignore-scripts --prefix installer
       - run: installer\check.ps1 .\HiveMind-Setup.exe
         shell: powershell
-        timeout-minutes: 7
+        timeout-minutes: 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:

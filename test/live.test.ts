@@ -301,6 +301,53 @@ describe('local page', () => {
     expect(existsSync(join(t.a.folder, 'new.js'))).toBe(false);
     await expect(t.app.calls.saveFile({ path: 'code.js', text: 'x'.repeat(2 * 1024 * 1024 + 1), hash: '' })).rejects.toThrow(/too big/);
   });
+  it('runs a terminal in the project folder that nobody else sees', async () => {
+    const t = await page(); const win = process.platform === 'win32';
+    const c = await t.connect(t.good, t.ui.token);
+    let id = 100, from = 0, text = '', on = true, reading = false, again = false;
+    const call = async (name: string, args: object): Promise<any> => {
+      const mine = id++; c.s.send(JSON.stringify({ type: 'call', id: mine, name, args }));
+      const reply = () => c.got.find((m) => m.type === 'reply' && m.id === mine);
+      await until(() => !!reply(), name); if (reply()!.error) throw new Error(String(reply()!.error)); return reply()!.result;
+    };
+    const read = async (): Promise<void> => {
+      if (reading) { again = true; return; }
+      reading = true;
+      do {
+        again = false; const got = await call('readTerminal', { from });
+        from = got.end; on = got.on; text += got.text;
+        // Windows asks the screen where the cursor is, and waits for the answer.
+        if (got.text.includes('\x1b[6n')) await call('typeTerminal', { text: '\x1b[1;1R' });
+      } while (again);
+      reading = false;
+    };
+    c.s.on('message', (d) => { if (JSON.parse(d.toString()).type === 'terminal') void read(); });
+    const start = async () => { const r = await call('openTerminal', { cols: 120, rows: 30 }); from = r.end; void read(); return r; };
+    expect((await start()).old).toBe('');
+    // In pieces, as typed. The order has to stay.
+    for (const k of win ? 'echo "sum=$(40+2) $((Get-Location).Path)"\r' : 'echo "sum=$((40+2)) $(pwd)"\r') c.s.send(JSON.stringify({ type: 'call', id: 50, name: 'typeTerminal', args: { text: k } }));
+    await until(() => text.includes('sum=42') && text.replace(/\r?\n/g, '').includes(t.a.folder), 'the answer of the shell', 60_000);
+    // A page that comes back gets the text so far, and the same shell.
+    expect((await call('openTerminal', { cols: 100, rows: 20 })).old).toContain('sum=42');
+    // A flood arrives whole at the end and doesn't pile up in memory.
+    await call('typeTerminal', { text: win ? '1..40000 | % { "line $_ é" }; "do" + "ne"\r' : 'i=0; while [ $i -lt 40000 ]; do i=$((i+1)); echo "line $i é"; done; echo do""ne\r' });
+    await until(() => /done\r?\n/.test(text.slice(-4000)), 'the end of the flood', 60_000);
+    expect(text).toContain('line 40000 é');
+    expect((await call('openTerminal', { cols: 100, rows: 20 })).old.length).toBeLessThan(400_000);
+    // Teammates, the AIs and the project see nothing of it.
+    expect(JSON.stringify([t.app.console, t.app.chat, t.app.state()])).not.toContain('sum=42');
+    await call('typeTerminal', { text: 'exit\r' });
+    await until(() => !on, 'the end of the shell');
+    expect((await start()).old).toBe('');
+    await until(() => on, 'a new shell'); text = '';
+    await call('typeTerminal', { text: win ? '"pid=$PID;"\r' : 'echo "pid=$$;"\r' });
+    await until(() => /pid=\d+;/.test(text), 'its number', 60_000);
+    const pid = Number(/pid=(\d+);/.exec(text)![1]);
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    expect(alive()).toBe(true);
+    await t.app.close();
+    await until(() => !alive(), 'the shell to end with the project');
+  }, 150_000);
   it('keeps quick picks in order', async () => {
     const t = await page(); const c = await t.connect(t.good, t.ui.token);
     await until(() => !t.app.state().aiRunning && t.app.state().ais[0]!.models.length === 2, 'models');

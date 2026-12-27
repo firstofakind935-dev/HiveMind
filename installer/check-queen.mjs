@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
+import { useTools } from './check-tools.mjs';
 
 const [exe, shots] = process.argv.slice(2);
 const data = readFileSync(exe);
@@ -31,6 +32,7 @@ try {
   await page.click('button.hex:has-text("Bäckerei"):not([disabled])');
   await page.waitForSelector('text=In sync', { timeout: 30_000 });
   await page.screenshot({ path: `${shots}/queen-project.png` });
+  await useTools(page, shots, 'queen');
   await page.click('button:text("Projects")');
   await page.waitForSelector('button.hex:has-text("Bäckerei"):not([disabled])');
   await page.click('text=Choose folder');

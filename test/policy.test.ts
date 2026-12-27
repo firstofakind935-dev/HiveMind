@@ -4,8 +4,18 @@ import { describe, expect, it } from 'vitest';
 import { blockedReason, isProtected, PRIVATE_READ_GLOBS } from '../src/policy.js';
 import { findCommand, scrub, showHidden } from '../src/util.js';
 import { checkRepoUrl } from '../src/sync.js';
+import { webAddress } from '../src/shared/types.js';
 import { parseRecord } from '../src/records.js';
 import { world } from './helpers.js';
+
+describe('address bar', () => {
+  it.each([
+    ['example.com', 'https://example.com'], [' bücher.de/a b ', 'https://bücher.de/a b'], ['HTTP://x.y/z', 'HTTP://x.y/z'], ['localhost:3000/a', 'http://localhost:3000/a'], ['localhost', 'http://localhost'],
+    ['192.168.1.5:8080', 'http://192.168.1.5:8080'], ['[::1]:5173', 'http://[::1]:5173'], ['my-pc:3000', 'http://my-pc:3000'],
+    ['how to center a div', 'https://duckduckgo.com/?q=how%20to%20center%20a%20div'], ['react', 'https://duckduckgo.com/?q=react'], ['what is node.js?', 'https://duckduckgo.com/?q=what%20is%20node.js%3F'],
+    ['file:///etc/passwd', 'https://duckduckgo.com/?q=file%3A%2F%2F%2Fetc%2Fpasswd'], ['javascript:alert(1)', 'https://duckduckgo.com/?q=javascript%3Aalert(1)'],
+  ])('%s', (typed, to) => { expect(webAddress(typed)).toBe(to); });
+});
 
 describe('policy', () => {
   it.each([

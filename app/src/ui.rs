@@ -43,6 +43,7 @@ impl UiServer {
                 AppEvent::Console(e) => json!({ "type": "console", "event": e }),
                 AppEvent::Chat(m) => json!({ "type": "chat", "message": m }),
                 AppEvent::ChatReset => json!({ "type": "chatAll", "messages": a.chat() }),
+                AppEvent::Terminal => json!({ "type": "terminal" }),
                 AppEvent::ConsoleReset => json!({ "type": "consoleAll", "events": a.console() }),
             }) }));
         }
@@ -116,8 +117,8 @@ impl UiServer {
                 self.greet(&out);
             } else if m["type"] == "call" && m["id"].is_number() && m["name"].is_string() {
                 let (me, out) = (self.clone(), out.clone());
-                // Two quick picks have to stay in order. The rest may take long, so it gets a thread.
-                let now = m["name"] == "setModel";
+                // Quick picks and typed letters have to stay in order. The rest may take long, so it gets a thread.
+                let now = ["setModel", "typeTerminal", "sizeTerminal", "browse"].iter().any(|n| m["name"] == *n);
                 let job = move || {
                     let (name, none) = (m["name"].as_str().unwrap_or(""), json!({}));
                     let args = m.get("args").filter(|a| a.is_object()).unwrap_or(&none);

@@ -10,6 +10,7 @@ import { DEFAULT_PORT } from './live.js';
 import { Queen } from './queen.js';
 import { openSession } from './session.js';
 import { Setup } from './setup.js';
+import type { BrowserState } from './shared/types.js';
 import { Updater } from './update.js';
 import { UiServer } from './ui-server.js';
 import { errorText } from './util.js';
@@ -91,13 +92,14 @@ async function startPage(uiPort: number, browser: boolean, inShell: boolean): Pr
   let quit = (): void => undefined;
   const updater = shell ? new Updater({ home: hivemindHome(), version: ownVersion(), base: Number(process.env.HIVEMIND_BASE) || 0, repo: process.env.HIVEMIND_UPDATE_REPO }) : undefined;
   const queen = shell ? new Queen(hivemindHome(), JSON.parse(process.env.HIVEMIND_APP ?? '[]') as string[]) : undefined;
-  const setup = new Setup({ updater, queen, restart: () => shell?.say({ type: 'restart' }), adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal: AbortSignal) => shell.pick(signal) } : {}) });
+  const setup = new Setup({ updater, queen, restart: () => shell?.say({ type: 'restart' }), adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal: AbortSignal) => shell.pick(signal), browse: (what) => shell.say({ type: 'browse', ...what }) } : {}) });
   const ui = new UiServer(setup);
   quit = quitWith(async () => { rmSync(file, { force: true }); await setup.close(); }, ui);
   const url = await ui.listen(uiPort);
   mkdirSync(hivemindHome(), { recursive: true, mode: 0o700 });
   writeFileSync(file, JSON.stringify({ url }), { mode: 0o600 });
   if (shell) {
+    shell.onBrowser = (now) => setup.browsed(now);
     shell.onQuit(() => quit());
     shell.say({ type: 'url', url, mine: true });
     void updater!.check(true);
@@ -114,12 +116,14 @@ class Shell {
   private readonly picks = new Map<unknown, (path: string | null) => void>();
   private stop: (() => void) | null = null;
   private gone = false;
+  onBrowser: (now: BrowserState) => void = () => undefined;
   constructor() {
     const lines = createInterface({ input: process.stdin });
     lines.on('line', (line) => {
-      let m: { type?: unknown; id?: unknown; path?: unknown };
+      let m: { type?: unknown; id?: unknown; path?: unknown; now?: unknown };
       try { m = JSON.parse(line) as typeof m; } catch { return; }
       if (m?.type === 'quit') this.end();
+      else if (m?.type === 'browser') this.onBrowser(m.now as BrowserState);
       else if (m?.type === 'picked') { this.picks.get(m.id)?.(typeof m.path === 'string' ? m.path : null); this.picks.delete(m.id); }
     });
     // The window is gone, however that happened. Never stay behind it.

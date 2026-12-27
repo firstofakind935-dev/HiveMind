@@ -16,6 +16,7 @@ import { FileTools } from './mcp-files.js';
 import { isTemplate } from './scaffold.js';
 import { blockedReason, foldPath, MAX_FILE_BYTES } from './policy.js';
 import type { SyncEngine } from './sync.js';
+import { Terminal } from './terminal.js';
 import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
 import { errorText, newId, oneLine, plainText } from './util.js';
 
@@ -71,10 +72,12 @@ export class HiveApp extends EventEmitter {
   private stateTimer: NodeJS.Timeout | null = null;
   private closed = false;
   private project = '';
+  private readonly terminal: Terminal;
 
   constructor(private readonly options: AppOptions) {
     super();
     this.engine = options.engine;
+    this.terminal = new Terminal(this.engine.folder, () => this.emit('terminal'));
     this.keys = options.keys ?? new KeyStore(this.engine.folder);
     this.ais = options.adapters.map((a) => this.describe(a, { ready: false, message: 'Checking…' }));
     const l = options.live;
@@ -146,6 +149,7 @@ export class HiveApp extends EventEmitter {
     this.closed = true;
     for (const t of this.timers) clearInterval(t);
     if (this.stateTimer) clearTimeout(this.stateTimer);
+    this.terminal.close();
     this.running?.abort();
     this.reading?.abort();
     await this.runDone;
@@ -438,6 +442,10 @@ export class HiveApp extends EventEmitter {
   private idle(): void { if (this.running) throw new Error('Wait until your AI is done, or stop it.'); }
 
   readonly calls: { [K in keyof UiCalls]: (args: UiCalls[K]['args']) => Promise<UiCalls[K]['result']> } = {
+    openTerminal: async ({ cols, rows }) => { if (this.closed) throw new Error('This project is closed.'); return this.terminal.open(cols, rows); },
+    readTerminal: async ({ from }) => this.terminal.read(from),
+    typeTerminal: async ({ text }) => { this.terminal.type(text); return null; },
+    sizeTerminal: async ({ cols, rows }) => { this.terminal.size(cols, rows); return null; },
     prompt: async ({ text, fixConflict }) => { this.startPrompt(String(text ?? ''), fixConflict === true); return null; },
     listFiles: async () => {
       // Skipped files stay out: a page in the viewer can read all of these, and teammates have them anyway.

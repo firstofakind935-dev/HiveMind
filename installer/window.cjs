@@ -1,7 +1,7 @@
 // The desktop window. The engine (dist/cli.js) runs hidden behind it with its own Node.js, and they talk
 // in JSON lines over stdin and stdout. When this program ends, the engine's stdin closes and it quits too.
 // Started by installer/shell/boot.cjs. It travels with the engine, so updates cover it too.
-const { app, BrowserWindow, Menu, dialog, screen, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, WebContentsView, dialog, screen, shell, session } = require('electron');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { homedir } = require('node:os');
@@ -50,6 +50,7 @@ function start() {
     if (m.type === 'url') { elsewhere = !m.mine; boot.works(); open(m.url); }
     else if (m.type === 'restart') { app.relaunch(); quit(); }
     else if (m.type === 'pick') void pick(m.id);
+    else if (m.type === 'browse') browse(m);
   });
 }
 
@@ -73,6 +74,8 @@ function open(url) {
   const stay = (e, to) => { if (new URL(to).origin !== origin) e.preventDefault(); };
   win.webContents.on('will-navigate', stay);
   win.webContents.on('will-redirect', stay);
+  // A fresh page of ours knows nothing of the browser on top of it.
+  win.webContents.on('did-navigate', () => browse({ place: null }));
   win.on('close', (e) => {
     // The page puts a dot in the title while the user's AI works.
     if (quitting || !win.getTitle().startsWith('●')) return;
@@ -81,6 +84,68 @@ function open(url) {
   });
   win.on('closed', () => { win = null; });
   void win.loadURL(url);
+}
+
+// The user's browser: websites in a view of their own on top of our page, with their own storage.
+// They get no way to our page, the engine or the files on this PC.
+let web = null;
+let place = null;
+let focus = false;
+let problem = '';
+const isWeb = (url) => { try { return /^https?:$/.test(new URL(url).protocol); } catch { return false; } };
+
+function browse(m) {
+  if (!win) return;
+  if (m.place !== undefined) place = m.place;
+  if (m.url === '') { web?.webContents.close(); return; }
+  if (isWeb(m.url)) {
+    web ??= openWeb();
+    // did-fail-load tells about trouble.
+    web.webContents.loadURL(m.url).catch(() => {});
+    focus = true;
+  }
+  if (!web) return;
+  const page = web.webContents, past = page.navigationHistory;
+  if (m.go === 'back') past.goBack(); else if (m.go === 'forward') past.goForward(); else if (m.go === 'reload') page.reload(); else if (m.go === 'stop') page.stop();
+  if (place) {
+    const zoom = win.webContents.getZoomFactor(), n = (v) => Math.round(v * zoom) || 0;
+    web.setBounds({ x: n(place.x), y: n(place.y), width: n(place.width), height: n(place.height) });
+  }
+  web.setVisible(!!place);
+  if (place && focus) { focus = false; page.focus(); }
+}
+
+function openWeb() {
+  const own = session.fromPartition('persist:browser');
+  // Some sites refuse a browser with an unknown name.
+  own.setUserAgent(app.userAgentFallback.replace(/ (HiveMind|Electron)\/\S+/gi, ''));
+  // Camera, place, other programs and the like: always no.
+  own.setPermissionRequestHandler((_c, what, answer) => answer(what === 'clipboard-sanitized-write'));
+  own.setPermissionCheckHandler((_c, what) => what === 'clipboard-sanitized-write');
+  const view = new WebContentsView({ webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, safeDialogs: true } });
+  const page = view.webContents;
+  view.setBackgroundColor('#ffffff');
+  view.setVisible(false);
+  win.contentView.addChildView(view);
+  let last = '';
+  const say = () => {
+    const now = web !== view ? { url: '', title: '', loading: false, back: false, forward: false, problem: '' }
+      : { url: page.getURL(), title: page.getTitle(), loading: page.isLoadingMainFrame(), back: page.navigationHistory.canGoBack(), forward: page.navigationHistory.canGoForward(), problem };
+    if (JSON.stringify(now) !== last) { last = JSON.stringify(now); tell({ type: 'browser', now }); }
+  };
+  problem = '';
+  // shortcut: a site's pop-up opens in the same view, so "log in with ..." pop-ups that report back don't work. Give them a window when people need that.
+  page.setWindowOpenHandler(({ url }) => { if (isWeb(url)) page.loadURL(url).catch(() => {}); return { action: 'deny' }; });
+  const stay = (e, to) => { if (!isWeb(to)) e.preventDefault(); };
+  page.on('will-navigate', stay);
+  page.on('will-redirect', stay);
+  page.on('will-prevent-unload', (e) => e.preventDefault());
+  page.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument) problem = ''; say(); });
+  page.on('did-fail-load', (_e, code, text, _url, main) => { if (main && code !== -3) problem = text || `Error ${code}`; say(); });
+  page.on('render-process-gone', () => { problem = 'The page crashed'; say(); });
+  for (const what of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']) page.on(what, say);
+  page.once('destroyed', () => { if (web !== view) return; web = null; win?.contentView.removeChildView(view); say(); });
+  return view;
 }
 
 /** Lets the engine save and stop the AI first. */

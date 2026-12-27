@@ -40,7 +40,7 @@ textarea { width: 100%; background: var(--sheet); border: 1px solid var(--edge);
 .people { display: flex; flex-wrap: wrap; gap: 8px 20px; flex: 1; }
 .people li { display: flex; gap: 8px; align-items: center; }
 .people span:last-child, .sync { display: grid; line-height: 1.25; }
-.status { display: flex; align-items: center; gap: 10px; }
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .sync { text-align: right; margin-right: 6px; }
 .sync.approval b, .sync.conflict b, .sync.blocked b, .sync.error b { color: var(--bad); }
 .strip { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-basis: 100%; padding: 8px 12px; border-radius: 8px; background: var(--sheet); overflow-wrap: anywhere; }
@@ -143,6 +143,15 @@ main[hidden] { display: none; }
 .folder[aria-expanded=true]::before { content: '▾' / ''; }
 .files .strip, .files .head { flex: none; }
 .files .head b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.screens { display: flex; background: var(--sheet); border: 1px solid var(--edge); border-radius: 8px; }
+.screens button { border: 0; background: none; min-height: 34px; }
+.screens button[aria-current=true] { background: var(--ink); color: var(--sheet); font-weight: 650; }
+.tool { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; margin: 0 20px 20px; }
+.tool .strip { flex: none; }
+.shell { flex: 1; min-height: 0; padding: 12px 0 12px 12px; overflow: hidden; border-radius: 14px; background: #1c1628; font-family: var(--mono); }
+.bar { flex: none; display: flex; gap: 8px; }
+.bar input { flex: 1; min-width: 0; background: var(--sheet); border: 1px solid var(--edge); border-radius: 8px; padding: 6px 12px; }
+.web { flex: 1; min-height: 0; display: grid; background: var(--sheet); }
 button[aria-pressed=true] { background: var(--well); border-color: var(--ink); font-weight: 650; }
 .editor { flex: 1; min-height: 0; border: 1px solid var(--edge); border-radius: 8px; overflow: hidden; }
 .picture { flex: 1; min-height: 0; display: grid; place-items: center; overflow: auto; border-radius: 8px; background: repeating-conic-gradient(var(--well) 0 25%, var(--sheet) 0 50%) 0 0 / 24px 24px; }

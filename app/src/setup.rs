@@ -63,13 +63,15 @@ struct Question { folder: PathBuf, lines: Vec<String>, plan: Plan }
 pub enum SetupEvent { Setup, App(Option<Arc<HiveApp>>) }
 type Picker = dyn Fn(&Cancel) -> R<Option<PathBuf>> + Send + Sync;
 /// quit(true) also starts HiveMind again.
-pub struct Options { pub adapters: Adapters, pub home: PathBuf, pub pick: Box<Picker>, pub quit: Box<dyn Fn(bool) + Send + Sync>, pub updater: Option<Arc<Updater>> }
+pub struct Options { pub adapters: Adapters, pub home: PathBuf, pub pick: Box<Picker>, pub quit: Box<dyn Fn(bool) + Send + Sync>, pub updater: Option<Arc<Updater>>, /** Drives the browser in the window. */ pub browse: Option<Box<dyn Fn(Value) + Send + Sync>> }
 
 #[derive(Default)]
 struct Inner { saved: Saved, session: Option<Session>, busy: Option<String>, problem: String, ask: Option<Question>, picking: Option<Cancel> }
 
 /// The start page: pick a folder, and this does the rest. Only the local page can call it.
-pub struct Setup { o: Options, inner: Mutex<Inner>, pub on: Mutex<Option<Arc<dyn Fn(SetupEvent) + Send + Sync>>> }
+pub struct Setup { o: Options, inner: Mutex<Inner>, /** What the browser in the window shows. */ browser: Mutex<Value>, pub on: Mutex<Option<Arc<dyn Fn(SetupEvent) + Send + Sync>>> }
+
+pub fn no_page() -> Value { json!({ "url": "", "title": "", "loading": false, "back": false, "forward": false, "problem": "" }) }
 
 /// Only one thing goes on at a time, and the page shows what.
 struct Busy<'a>(&'a Setup);
@@ -80,7 +82,8 @@ impl Setup {
     pub fn new(o: Options) -> Arc<Setup> {
         let mut saved: Saved = std::fs::read(o.home.join("projects.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         if saved.name.is_empty() { saved.name = clean_name(&std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()) }
-        let s = Arc::new(Setup { o, inner: Mutex::new(Inner { saved, ..Default::default() }), on: Mutex::default() });
+        let browser = Mutex::new(if o.browse.is_some() { no_page() } else { Value::Null });
+        let s = Arc::new(Setup { o, browser, inner: Mutex::new(Inner { saved, ..Default::default() }), on: Mutex::default() });
         if let Some(u) = &s.o.updater { let me = Arc::downgrade(&s); *lock(&u.on) = Some(Arc::new(move || if let Some(s) = me.upgrade() { s.changed() })); }
         s
     }
@@ -99,15 +102,18 @@ impl Setup {
             "open": i.session.is_some(), "busy": i.busy, "problem": i.problem, "ask": i.ask.as_ref().map(|a| json!({ "folder": a.folder, "lines": a.lines })), "name": i.saved.name, "gitMissing": git_missing,
             "projects": i.saved.projects.iter().map(|p| json!({ "folder": p.folder, "name": base_name(&p.folder), "missing": !has_git(&p.folder) })).collect::<Vec<_>>(),
             "addresses": addresses.iter().map(|(other, ip)| json!({ "ip": ip, "tailscale": !other })).collect::<Vec<_>>(),
-            "server": server.map(|s| s.address), "update": self.o.updater.as_ref().map(|u| u.state()), "queen": self.o.updater.as_ref().map(|u| u.queen()),
+            "server": server.map(|s| s.address), "update": self.o.updater.as_ref().map(|u| u.state()), "queen": self.o.updater.as_ref().map(|u| u.queen()), "browser": *lock(&self.browser),
         })
     }
+    /// The window says what its browser shows now.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub fn browsed(&self, now: Value) { *lock(&self.browser) = now; self.changed() }
     /// Kept apart from the project list, and readable only by this user.
     fn server(&self) -> Option<Server> { serde_json::from_slice(&std::fs::read(self.o.home.join("server.json")).ok()?).ok() }
 
     /// None when there is no such call.
     pub fn call(&self, name: &str, args: &Value) -> Option<R<Value>> {
-        let known = ["chooseFolder", "cancelChoose", "typeFolder", "answer", "openProject", "forget", "leave", "deleteGroup", "checkUpdate", "installUpdate", "switchEdition", "quit"];
+        let known = ["chooseFolder", "cancelChoose", "typeFolder", "answer", "openProject", "forget", "leave", "deleteGroup", "checkUpdate", "installUpdate", "switchEdition", "browse", "quit"];
         known.contains(&name).then(|| self.answer(name, args).map(|()| Value::Null))
     }
     fn answer(&self, name: &str, args: &Value) -> R<()> {
@@ -154,6 +160,7 @@ impl Setup {
             "checkUpdate" => { self.free()?; updater()?.check(false) }
             "installUpdate" => { let _busy = self.claim("Updating HiveMind. It restarts by itself")?; updater()?.install()?; (self.o.quit)(true) }
             "switchEdition" => { let _busy = self.claim("Going back to regular HiveMind")?; updater()?.go_back()?; (self.o.quit)(true) }
+            "browse" => if let Some(b) = &self.o.browse { b(args.clone()) },
             "quit" => (self.o.quit)(false),
             _ => {}
         }

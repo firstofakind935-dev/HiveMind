@@ -8,6 +8,7 @@ use crate::records::{ChangeRecord, or};
 use crate::state::*;
 use crate::sync::*;
 use crate::team::*;
+use crate::terminal::Terminal;
 use crate::tools::FileTools;
 use crate::util::*;
 use serde_json::{Value, json};
@@ -28,7 +29,7 @@ const ADD_KEY: &str = "Add your API key in Settings.";
 #[derive(Default)]
 pub struct Way { pub mode: &'static str, pub live: Option<Arc<Live>>, pub address: Option<String>, pub join_code: Option<String>, pub repo: Option<String> }
 #[derive(Clone)]
-pub enum AppEvent { State, Console(ConsoleEvent), ConsoleReset, Chat(ChatMessage), ChatReset }
+pub enum AppEvent { State, Console(ConsoleEvent), ConsoleReset, Chat(ChatMessage), ChatReset, Terminal }
 type Listen = dyn Fn(AppEvent) + Send + Sync;
 
 #[derive(Clone)]
@@ -52,7 +53,7 @@ struct Inner {
 
 /// One person's app. `prompt` is the only thing that starts an AI, and only the local page calls it.
 /// Nothing that arrives from the live server or the repo leads there.
-pub struct HiveApp { me: Weak<HiveApp>, pub engine: SyncEngine, adapters: Adapters, way: Way, keys: KeyStore, inner: Mutex<Inner>, pub on: Mutex<Option<Arc<Listen>>> }
+pub struct HiveApp { me: Weak<HiveApp>, terminal: Arc<Terminal>, pub engine: SyncEngine, adapters: Adapters, way: Way, keys: KeyStore, inner: Mutex<Inner>, pub on: Mutex<Option<Arc<Listen>>> }
 
 fn background(job: impl FnOnce() + Send + 'static) { std::thread::spawn(job); }
 
@@ -60,7 +61,7 @@ impl HiveApp {
     pub fn new(engine: SyncEngine, adapters: Adapters, way: Way) -> Arc<HiveApp> {
         let keys = KeyStore::new(engine.folder(), hivemind_home());
         let checks = adapters.iter().map(|a| (a.id(), not_ready("Checking…"))).collect();
-        Arc::new_cyclic(|me| HiveApp { me: me.clone(), engine, adapters, way, keys, inner: Mutex::new(Inner { checks, ..Default::default() }), on: Mutex::default() })
+        Arc::new_cyclic(|me| HiveApp { terminal: Terminal::new(engine.folder().into(), { let me: Weak<HiveApp> = me.clone(); Box::new(move || if let Some(a) = me.upgrade() { a.tell(AppEvent::Terminal) }) }), me: me.clone(), engine, adapters, way, keys, inner: Mutex::new(Inner { checks, ..Default::default() }), on: Mutex::default() })
     }
     fn arc(&self) -> Arc<HiveApp> { self.me.upgrade().expect("in use, so it is there") }
     fn store(&self) -> &StateStore { &self.engine.store }
@@ -142,6 +143,7 @@ impl HiveApp {
 
     pub fn close(&self) {
         let (run, cancels) = { let mut i = self.i(); if i.closed { return } i.closed = true; (i.run_thread.take(), [i.running.clone(), i.reading.clone()]) };
+        self.terminal.close();
         for c in cancels.into_iter().flatten() { c.stop() }
         if let Some(r) = run { let _ = r.join(); }
         drop(self.engine.turn());
@@ -451,7 +453,7 @@ impl HiveApp {
 
     /// Everything the local page may ask. None when there is no such call.
     pub fn call(&self, name: &str, args: &Value) -> Option<R<Value>> {
-        let known = ["prompt", "listFiles", "saveFile", "addFile", "stop", "setAi", "setModel", "checkUsage", "setAccess", "setKey", "setSettings", "overflow", "chat", "getInvite", "removeMember", "newChat", "recheckAi", "sync", "ackSeen", "diff", "undo", "approve", "resolve", "finishConflict", "getInstructions", "saveInstructions"];
+        let known = ["openTerminal", "readTerminal", "typeTerminal", "sizeTerminal", "prompt", "listFiles", "saveFile", "addFile", "stop", "setAi", "setModel", "checkUsage", "setAccess", "setKey", "setSettings", "overflow", "chat", "getInvite", "removeMember", "newChat", "recheckAi", "sync", "ackSeen", "diff", "undo", "approve", "resolve", "finishConflict", "getInstructions", "saveInstructions"];
         known.contains(&name).then(|| self.answer(name, args))
     }
     fn answer(&self, name: &str, args: &Value) -> R<Value> {
@@ -459,6 +461,10 @@ impl HiveApp {
         let id = text("id");
         let relay = || self.engine.relay.as_ref().ok_or_else(|| err(NO_GROUP));
         match name {
+            "openTerminal" => { if self.closed() { return fail("This project is closed.") } return self.terminal.open(&args["cols"], &args["rows"]) }
+            "readTerminal" => return Ok(self.terminal.read(&args["from"])),
+            "typeTerminal" => self.terminal.keys(text("text")),
+            "sizeTerminal" => self.terminal.size(&args["cols"], &args["rows"]),
             "prompt" => self.start_prompt(text("text").into(), args["fixConflict"] == true, false)?,
             "listFiles" => {
                 // Skipped files stay out: a page in the viewer can read all of these, and teammates have them anyway.

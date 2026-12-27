@@ -1,10 +1,14 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Access, AiId, AiInfo, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, UiCalls } from '../../src/shared/types.ts';
 import { sharedEfforts } from '../../src/shared/types.ts';
 import { Setup } from './Setup.tsx';
 import { Files } from './Files.tsx';
+import { Browser } from './Browser.tsx';
 import { client, useClient } from './client.ts';
 import { Cell, Diff, Rich, personColor, when } from './parts.tsx';
+
+// Big, so it only loads when somebody needs it.
+const Terminal = lazy(() => import('./Terminal.tsx'));
 
 type Run = <K extends keyof UiCalls>(name: K, args: UiCalls[K]['args']) => Promise<UiCalls[K]['result'] | undefined>;
 
@@ -12,11 +16,15 @@ export function App() {
   const { state, events, chat, link, setup } = useClient();
   const [error, setError] = useState('');
   const [side, setSide] = useState<Side>('changes');
-  const [files, setFiles] = useState(false);
-  const unread = useUnread(chat, state?.me.userId ?? '', state?.project ?? '', side === 'chat' && !files);
+  const [screen, setScreen] = useState<Screen>('console');
+  const [used, setUsed] = useState<Screen[]>([]);
+  const go = (to: Screen) => { setScreen(to); if (!used.includes(to)) setUsed([...used, to]); };
+  const unread = useUnread(chat, state?.me.userId ?? '', state?.project ?? '', side === 'chat' && screen === 'console');
   const run: Run = async (name, args) => {
     try { setError(''); return await client.call(name, args); } catch (e) { setError((e as Error).message); return undefined; }
   };
+  // Another project starts at its console, with nothing open.
+  useEffect(() => { setScreen('console'); setUsed([]); }, [state?.folder]);
   useEffect(() => { if (state) document.title = `${state.aiRunning ? '● ' : ''}${state.project} | HiveMind`; }, [state?.project, state?.aiRunning]);
 
   if (link === 'denied') return <Notice title="This link has expired">Start HiveMind again to get a new page.</Notice>;
@@ -25,11 +33,14 @@ export function App() {
 
   return (
     <div className="app">
-      <Top state={state} run={run} files={files} setFiles={setFiles} leave={setup ? () => void client.setupCall('leave', {}).catch((e: Error) => setError(e.message)) : null} />
+      <Top state={state} run={run} screen={screen} go={go} browser={!!setup?.browser} leave={setup ? () => void client.setupCall('leave', {}).catch((e: Error) => setError(e.message)) : null} />
       {link !== 'open' && <p className="strip bad" role="alert">HiveMind stopped on this PC. Start it again.</p>}
       {error && <p className="strip bad" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></p>}
-      <div className="keep" hidden={!files}><Files key={state.folder} state={state} run={run} shown={files} /></div>
-      <main hidden={files}>
+      {/* Each stays as it was while another one shows. */}
+      <div className="keep" hidden={screen !== 'files'}><Files key={state.folder} state={state} run={run} shown={screen === 'files'} /></div>
+      {used.includes('terminal') && <div className="keep" hidden={screen !== 'terminal'}><Suspense fallback={<p className="empty">One moment.</p>}><Terminal key={state.folder} shown={screen === 'terminal'} /></Suspense></div>}
+      {setup?.browser && used.includes('browser') && <div className="keep" hidden={screen !== 'browser'}><Browser key={state.folder} now={setup.browser} shown={screen === 'browser'} /></div>}
+      <main hidden={screen !== 'console'}>
         <section className="work" aria-label="Shared console">
           {state.approval && <ApprovalPanel state={state} run={run} />}
           {state.conflict && <ConflictPanel state={state} files={state.conflict} run={run} />}
@@ -55,6 +66,8 @@ export function App() {
   );
 }
 
+type Screen = 'console' | 'files' | 'terminal' | 'browser';
+const SCREENS: Record<Screen, string> = { console: 'Console', files: 'Files', terminal: 'Terminal', browser: 'Browser' };
 type Side = 'changes' | 'chat' | 'instructions' | 'settings';
 const SIDES: Record<Side, string> = { changes: 'Changes', chat: 'Chat', instructions: 'Instructions', settings: 'Settings' };
 
@@ -76,7 +89,7 @@ const SYNC_WORDS: Record<AppState['sync']['status'], string> = {
   idle: 'In sync', syncing: 'Syncing', offline: 'Repo offline', approval: 'Needs your yes', conflict: 'Conflict', blocked: 'Sync stopped', error: 'Sync problem',
 };
 
-function Top({ state, run, files, setFiles, leave }: { state: AppState; run: Run; files: boolean; setFiles: (on: boolean) => void; leave: (() => void) | null }) {
+function Top({ state, run, screen, go, browser, leave }: { state: AppState; run: Run; screen: Screen; go: (to: Screen) => void; /** This window can show websites. */ browser: boolean; leave: (() => void) | null }) {
   const { sync, live, users } = state;
   const [copied, setCopied] = useState(false);
   const people = users.length ? users : [{ connId: 'me', name: state.me.name, userId: state.me.userId, ai: '', aiRunning: state.aiRunning, sync: sync.status, task: '', files: [] }];
@@ -104,7 +117,9 @@ function Top({ state, run, files, setFiles, leave }: { state: AppState; run: Run
           <b>{SYNC_WORDS[sync.status]}</b>
           <small>{sync.unpushed ? `${sync.unpushed} to send` : live.mode === 'none' ? 'No live console' : live.connected ? 'Live' : live.mode === 'relay' ? 'Not connected' : 'Host offline'}</small>
         </div>
-        <button aria-pressed={files} onClick={() => setFiles(!files)}>{files ? 'Back to console' : 'Files'}</button>
+        <nav className="screens" aria-label="Screens">
+          {(Object.keys(SCREENS) as Screen[]).map((s) => (s !== 'browser' || browser) && <button key={s} aria-current={screen === s} onClick={() => go(s)}>{SCREENS[s]}</button>)}
+        </nav>
         {shareable && <button onClick={() => void copy()}>{state.group ? (copied ? 'Key copied' : 'Copy key') : copied ? 'Invite copied' : 'Copy invite'}</button>}
         {leave && <button disabled={state.aiRunning} onClick={leave}>Projects</button>}
         <button onClick={() => void run('sync', {})} disabled={sync.status === 'syncing' || state.aiRunning}>Sync now</button>

@@ -1,5 +1,6 @@
 // The part of check.ps1 that clicks inside the app's window.
 import { chromium } from 'playwright-core';
+import { useTools } from './check-tools.mjs';
 
 const [url, shots] = process.argv.slice(2);
 let browser, page;
@@ -33,6 +34,7 @@ try {
   const title = await page.textContent('h1');
   await page.screenshot({ path: `${shots}/project.png` });
   if (title !== 'Bäckerei') throw new Error(`Wrong project: ${title}`);
+  await useTools(page, shots, 'regular');
   await page.click('button:text("Projects")');
   await page.waitForSelector('button.hex:has-text("Bäckerei"):not([disabled])');
   await page.screenshot({ path: `${shots}/start-page.png` });

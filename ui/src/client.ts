@@ -23,6 +23,8 @@ class Client {
   setup: SetupState | null = null;
   /** Where this PC serves the project's files. */
   view = '';
+  /** The terminal has new text. */
+  terminal: () => void = () => undefined;
   link: Link = 'connecting';
   private readonly token = takeToken();
   private socket: WebSocket | null = null;
@@ -38,11 +40,12 @@ class Client {
     s.onopen = () => s.send(JSON.stringify({ type: 'token', token: this.token }));
     s.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
+      if (m.type === 'terminal') { this.terminal(); return; }
       if (m.type === 'state') { this.state = m.state; this.link = 'open'; }
       else if (m.type === 'setup') {
         this.setup = m.setup; this.link = 'open';
         if (!m.setup.open) { this.state = null; this.events = []; this.chat = []; }
-      } else if (m.type === 'view') this.view = m.at;
+      } else if (m.type === 'view') { this.view = m.at; this.terminal(); }
       else if (m.type === 'consoleAll') this.events = m.events;
       else if (m.type === 'console') this.events = [...this.events, m.event].slice(-1000);
       else if (m.type === 'chatAll') this.chat = m.messages;
@@ -51,6 +54,7 @@ class Client {
         const w = this.waiting.get(m.id);
         this.waiting.delete(m.id);
         if (m.error) w?.fail(new Error(m.error)); else w?.ok(m.result as never);
+        return;
       }
       this.tell();
     };

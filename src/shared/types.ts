@@ -139,6 +139,12 @@ export interface UiCalls {
   finishConflict: { args: Record<string, never>; result: null };
   getInstructions: { args: Record<string, never>; result: { text: string; hash: string } };
   saveInstructions: { args: { text: string; hash: string }; result: { hash: string } };
+  /** Starts the terminal, or comes back to the one that runs. `old` is its text so far, and new text starts at `end`. */
+  openTerminal: { args: { cols: number; rows: number }; result: { old: string; end: number } };
+  /** After a "terminal" message: everything since `from`. on: it still runs. */
+  readTerminal: { args: { from: number }; result: { text: string; end: number; on: boolean } };
+  typeTerminal: { args: { text: string }; result: null };
+  sizeTerminal: { args: { cols: number; rows: number }; result: null };
 }
 
 /** With the default model we don't know which one runs, so offer only what every model takes. */
@@ -169,7 +175,13 @@ export interface SetupState {
   update: UpdateState | null;
   /** Only in the desktop app. on: this is Queen Bee, the version in Rust. ready: the switch can work here. */
   queen: { on: boolean; ready: boolean } | null;
+  /** The browser inside the window. null: there is no window for it. */
+  browser: BrowserState | null;
 }
+export interface BrowserState { url: string; title: string; loading: boolean; back: boolean; forward: boolean; problem: string }
+export const NO_PAGE: BrowserState = { url: '', title: '', loading: false, back: false, forward: false, problem: '' };
+/** url: go there, or close it with "". place: where in the window it shows, null hides it. */
+export interface Browse { url?: string; go?: 'back' | 'forward' | 'reload' | 'stop'; place?: { x: number; y: number; width: number; height: number } | null }
 export interface SetupCalls {
   chooseFolder: { args: SetupPlan; result: null };
   cancelChoose: { args: Record<string, never>; result: null };
@@ -184,5 +196,15 @@ export interface SetupCalls {
   installUpdate: { args: Record<string, never>; result: null };
   /** From regular HiveMind to Queen Bee, or back. Restarts into the other one. */
   switchEdition: { args: Record<string, never>; result: null };
+  browse: { args: Browse; result: null };
   quit: { args: Record<string, never>; result: null };
+}
+const NO_SPACE_NAME = /^([\p{L}\d-]+\.)+\p{L}{2,}\.?(:\d+)?([/?#]|$)/u;
+const ON_THIS_NETWORK = /^(localhost|[\d.]+\.\d+|\[[\da-f:]+\]|[\w-]+(?=:\d))(:\d+)?([/?#]|$)/i;
+/** What somebody typed in the address bar, as an address. Anything that isn't one becomes a search. */
+export function webAddress(typed: string): string {
+  const t = typed.trim();
+  if (/^https?:\/\//i.test(t)) return t;
+  if (ON_THIS_NETWORK.test(t)) return `http://${t}`;
+  return NO_SPACE_NAME.test(t) ? `https://${t}` : `https://duckduckgo.com/?q=${encodeURIComponent(t)}`;
 }

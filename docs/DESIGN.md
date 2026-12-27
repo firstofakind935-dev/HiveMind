@@ -59,6 +59,12 @@ used through its official CLI and their own login, or an API key if they choose.
 - **Viewer.** `/view/<secret>/` serves only files from the last list: what Git tracks or would add, minus blocked paths. So a page can read
   nothing that teammates don't have. It gets a `sandbox` policy (no origin, no internet) and runs from `localhost`, not `127.0.0.1`,
   because only another site gets its own process, and a stuck page would freeze the app otherwise. 3D models are read by the app's own page.
+- **Terminal** (`src/terminal.ts`, `app/src/terminal.rs`). Only a call from the page with its token starts it or types in it; the hub has no
+  such message and the AIs' tools don't know it. Its text stays in memory, 256 KB at most. The engine only says "there is new text" and the
+  page fetches it when it has drawn the last piece, so a flood can't pile up.
+- **Browser.** A second web view on top of the page (`installer/window.cjs`, `app/src/window.rs`), with its own storage and only http and
+  https. The page sends the address and the place; the window sends back address, title and state. It can't be a frame in the page:
+  many sites refuse that, and it would weaken the page's own rules.
 - **Editor saves** carry the hash of the file as it was opened. Any other hash on disk refuses the save.
 - **Start page** refuses folders that would give the AI too much (home, Desktop, drives), and asks first when a folder already
   has an online repo or sits in a cloud folder. "Just me" uses a bare repo in `~/.hivemind/history` as origin, so the sync

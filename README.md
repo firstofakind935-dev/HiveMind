@@ -128,6 +128,15 @@ Claude runs on a key stop at about $5 each; change that in Settings. Codex has n
 - **3D models.** glTF, GLB, OBJ and STL. Turn, zoom, and move the parts that the model has as animations, such as flaps or a propeller. The view follows new versions, also an export from Blender into the folder. Models with Draco, Meshopt or KTX2 compression don't open, and only DXT1, DXT3 and DXT5 textures show from `.dds` files.
 - **Pictures**, and **web pages** with their scripts. Pages run in a locked box: no internet, no saved data, and no way to HiveMind or to files that Git ignores.
 
+## Terminal and browser
+
+Both are only for you. Your AI and your teammates can't see or use them.
+
+- **Terminal** is a real one in the project folder: PowerShell on Windows, your own shell on a Mac. Run tests, install packages, start your site. It keeps running while you look at other screens and ends when you close the project. Files it changes sync like your own edits.
+- **Browser** opens websites, or your own site such as `localhost:3000`. Type an address, or words to search with DuckDuckGo. It has its own logins and storage, and a website can't reach HiveMind, your keys or your files. Camera, location and notifications are off in regular HiveMind. It needs the app window, so it is missing when HiveMind runs in a normal browser.
+
+"Log in with ..." buttons that open a small extra window may not work. A command you run in the terminal can do everything you can, so look at code from others before you run it.
+
 ## Model, effort and usage
 
 Next to your prompt box you can pick the **model** and the **effort** for each AI. For Claude, **Opus (newest)** moves to new versions by itself, and **Opus 5.5** stays on that version. They count from your next prompt, in the same chat. Teammates see which model you picked. If your plan lacks a model, the AI says so and you pick another.
@@ -156,7 +165,7 @@ On an API key you see what HiveMind used in this project: dollars for Claude, to
 - **Do not expose the live server in the app (`hivemind host`) to the internet.** The [Railway server](server/README.md) is the one made for that. Use your LAN or [Tailscale](https://tailscale.com). It is not encrypted by itself; Tailscale adds that.
 - Everyone in the project can read all prompts and AI answers, live and in the repo. Don't type secrets.
 - Never synced, in or out: `.claude/`, `.codex/`, `.agents/`, `.mcp.json`, any `.env` file, keys, `.npmrc`, `node_modules`, links, inner Git repos, files over 50 MB. If the repo already holds one of these (also `.env.example`), HiveMind refuses it until someone removes it.
-- Your AI has no shell and can only touch the project folder. It can't run tests or install packages; you do that.
+- Your AI has no shell and can only touch the project folder. It can't run tests or install packages; you do that, for example in the **Terminal**.
 - A note from a teammate's AI is outside text that reaches your AI. It is marked as information, but a bad teammate could try to trick your AI with it. Turn notes off if that worries you.
 - HiveMind checks file names, not what is inside. Only work with people you trust, and look at the diff before you run code they or their AI wrote.
 

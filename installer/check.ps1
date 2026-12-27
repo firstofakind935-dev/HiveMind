@@ -75,7 +75,7 @@ if ($box -eq 0 -or $button -eq 0) { Shot 'failed'; throw 'The folder window look
 [Hive.Win]::SendMessageW($box, 0x0C, 0, $project) | Out-Null
 Start-Sleep 1; Shot 'folder-typed'
 [Hive.Win]::PostMessageW($button, 0xF5, 0, 0) | Out-Null
-if (!$page.WaitForExit(60000)) { Shot 'failed'; throw 'The page check hangs' }
+if (!$page.WaitForExit(150000)) { Shot 'failed'; throw 'The page check hangs' }
 if ($page.ExitCode -ne 0) { Shot 'failed'; throw 'The page check failed' }
 if (!(Test-Path "$project\INSTRUCTIONS.md")) { throw 'The project was not set up' }
 
@@ -115,7 +115,7 @@ function Explain {
 Start-Process $exe '--remote-debugging-port=9333'
 $page = Start-Process node "installer\check-queen.mjs `"$((Get-Item HiveMind-Queen-Bee-win32-x64.exe).FullName)`" `"$shots`"" -PassThru -NoNewWindow
 $null = $page.Handle
-$window = Wait-For 'the folder window of Queen Bee' { if ($page.HasExited) { Explain | Out-Host; throw 'The Queen Bee check ended early' }; Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' } 90
+$window = Wait-For 'the folder window of Queen Bee' { if ($page.HasExited) { Explain | Out-Host; throw 'The Queen Bee check ended early' }; Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' } 150
 Start-Sleep 1; Shot 'queen-folder-window'
 [Hive.Win]::PostMessageW([Hive.Win]::GetDlgItem([IntPtr]$window.Current.NativeWindowHandle, 2), 0xF5, 0, 0) | Out-Null
 if (!$page.WaitForExit(90000)) { Explain; throw 'The Queen Bee check hangs' }

@@ -12,13 +12,14 @@ import { pickFolder } from './pick.js';
 import { blockedReason, MAX_FILE_BYTES } from './policy.js';
 import { isRelayInvite, MAX_SEND, readRelayInvite, Relay, serverAddress } from './relay.js';
 import { lanAddresses, openSession, type Session, type Start } from './session.js';
-import type { SetupCalls, SetupPlan, SetupState } from './shared/types.js';
+import type { Browse, BrowserState, SetupCalls, SetupPlan, SetupState } from './shared/types.js';
+import { NO_PAGE } from './shared/types.js';
 import { StateStore } from './state.js';
 import { checkRepoUrl, sameRepo } from './sync.js';
 import { errorText, findCommand, isInside, newId, oneLine, scrub } from './util.js';
 
 interface Saved { name: string; projects: { folder: string; bind: string | null }[] }
-interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void; updater?: Updater; queen?: Queen; restart?: () => void; /** Tests lower this. */ maxSend?: number }
+interface SetupOptions { adapters: AiAdapter[]; home?: string; pick?: (signal: AbortSignal) => Promise<string | null>; quit?: () => void; updater?: Updater; queen?: Queen; /** Drives the browser in the window. */ browse?: (what: Browse) => void; restart?: () => void; /** Tests lower this. */ maxSend?: number }
 
 const CLOUD = /^(onedrive|dropbox|google drive|googledrive|my drive|icloud ?drive|mobile documents|cloudstorage|box)\b/i;
 const BIG_FOLDERS = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos', 'movies', 'library', 'appdata', 'applications', 'public'];
@@ -54,6 +55,7 @@ export function readInvite(text: string): { address: string; code: string; repo:
 /** The start page: pick a folder, and this does the rest. Only the local page can call it. */
 export class Setup extends EventEmitter {
   private readonly home: string;
+  private browser: BrowserState | null;
   private saved: Saved;
   private session: Session | null = null;
   private busy: string | null = null;
@@ -64,6 +66,7 @@ export class Setup extends EventEmitter {
   constructor(private readonly options: SetupOptions) {
     super();
     this.home = options.home ?? hivemindHome();
+    this.browser = options.browse ? NO_PAGE : null;
     options.updater?.on('change', () => this.changed());
     if (options.queen?.failed()) this.problem = 'Queen Bee did not start, so this is regular HiveMind. Your projects are fine.';
     let saved: Partial<Saved> = {};
@@ -92,8 +95,11 @@ export class Setup extends EventEmitter {
       server: this.server()?.address ?? null,
       update: this.options.updater?.state() ?? null,
       queen: this.options.queen?.state() ?? null,
+      browser: this.browser,
     };
   }
+  /** The window says what its browser shows now. */
+  browsed(now: BrowserState): void { this.browser = now; this.changed(); }
   /** Kept apart from the project list, and readable only by this user. */
   private server(): { address: string; adminCode: string } | null {
     try { const s = JSON.parse(readFileSync(join(this.home, 'server.json'), 'utf8')) as { address: unknown; adminCode: unknown }; return typeof s.address === 'string' && typeof s.adminCode === 'string' ? { address: s.address, adminCode: s.adminCode } : null; } catch { return null; }
@@ -170,6 +176,7 @@ export class Setup extends EventEmitter {
       this.options.restart?.();
       return null;
     },
+    browse: async ({ url, go, place }) => { this.options.browse?.({ url, go, place }); return null; },
     quit: async () => { setTimeout(() => this.options.quit?.(), 100); return null; },
   };
 
