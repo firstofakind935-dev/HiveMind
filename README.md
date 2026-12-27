@@ -32,7 +32,7 @@ The app is a window (Electron) around the same page that `hivemind` opens in a b
 
 **Make a release:** raise `version` in `package.json`, push, and wait for green tests. Then run `installer/pack.sh update`, `git add -f update`, commit and push to `main`. Anyone who can push to `main` can change what runs on everyone's PC after they click **Update now**, so give that access only to people you trust.
 
-**Release Queen Bee:** raise `version` in `app/Cargo.toml`, push, wait for green tests, then push the tag `queen-v<version>`, or make a release with that tag on GitHub. GitHub Actions builds and tests it again and makes the release that everyone's **Upgrade** and **Update now** use. Whoever can push tags can change what runs on those PCs.
+**Release Queen Bee:** raise `version` in `app/Cargo.toml` and push to `main`. When all tests pass, GitHub Actions makes the release that everyone's **Upgrade** and **Update now** use. There is no other step, so whoever can push to `main` can change what runs on those PCs.
 
 The setup file is made by `installer/build.sh`. GitHub Actions builds and tests one for every push (Actions, newest run, **HiveMind-Setup**).
 

@@ -152,14 +152,16 @@ jobs:
           name: installer-screenshots
           path: shots
 
-  # Pushing a tag such as queen-v1.0.0 gives this Queen Bee to everyone who upgrades or updates.
+  # A new version number in app/Cargo.toml on main goes to everyone who upgrades or updates, once all tests pass.
   queen-release:
-    if: startsWith(github.ref, 'refs/tags/queen-v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, server, queen, installer-check]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -169,10 +171,13 @@ jobs:
           pattern: queen-*
           path: files
           merge-multiple: true
-      - run: node installer/queen-feed.mjs files
-      # Making the tag on GitHub's website makes the release too, so then only the files are missing.
       - run: |
-          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --title "HiveMind Queen Bee ${GITHUB_REF_NAME#queen-v}" --notes "Upgrade from the start page of HiveMind." --verify-tag
-          gh release upload "$GITHUB_REF_NAME" files/* --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+          tag="queen-v$version"
+          draft=$(gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.tagName == \"$tag\") | .isDraft")
+          if [ "$draft" = false ]; then echo "$tag is out already"; exit; fi
+          # Left over from a run that was stopped halfway.
+          if [ "$draft" = true ]; then gh release delete "$tag" --yes; fi
+          node installer/queen-feed.mjs files
+          # Stays a draft until every file is there, so the one before keeps working.
+          gh release create "$tag" files/* --target "$GITHUB_SHA" --title "HiveMind Queen Bee $version" --notes "Upgrade from the start page of HiveMind."

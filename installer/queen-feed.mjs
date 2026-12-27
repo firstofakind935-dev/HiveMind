@@ -5,7 +5,6 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 const [dir] = process.argv.slice(2);
 const version = /^version = "([\d.]+)"/m.exec(readFileSync(new URL('../app/Cargo.toml', import.meta.url), 'utf8'))[1];
 const tag = `queen-v${version}`;
-if (process.env.GITHUB_REF_NAME !== tag) throw new Error(`The tag is ${process.env.GITHUB_REF_NAME}, but app/Cargo.toml says ${version}`);
 const files = {};
 for (const name of readdirSync(dir)) {
   const kind = /^HiveMind-Queen-Bee-(\w+-\w+)(\.exe)?$/.exec(name)?.[1];
