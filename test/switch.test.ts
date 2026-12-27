@@ -12,6 +12,7 @@ const handOver = createRequire(import.meta.url)('../installer/queen.cjs') as (ho
 const win = process.platform === 'win32';
 const FILE = win ? 'HiveMind Queen Bee.exe' : 'hivemind-queen-bee';
 const built = join(process.cwd(), 'app', 'target', 'debug', win ? 'hivemind.exe' : 'hivemind');
+const VERSION = /^version = "(.+)"/m.exec(readFileSync('app/Cargo.toml', 'utf8'))![1]!;
 const saved = { ...process.env };
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const c of cleanup.splice(0).reverse()) await c(); process.env = { ...saved }; });
@@ -56,7 +57,7 @@ describe('the switch to Queen Bee', () => {
 
   it.skipIf(!existsSync(built))('opens Queen Bee, which updates itself, survives a bad update, and goes back', async () => {
     const w = world(); const home = w.dir('home'); const file = join(home, 'queen', 'edition.json'); const running = join(home, 'running.json'); const again = w.dir('again.txt');
-    const s = await shop('1.0.0', readFileSync(built));
+    const s = await shop(VERSION, readFileSync(built));
     Object.assign(process.env, { HIVEMIND_HOME: home, HIVEMIND_QUEEN_FEED: s.feed, HIVEMIND_FAKE_AI: '1', ...(win ? {} : { PATH: `${w.dir('bin')}:${saved.PATH}` }) });
     // Where Linux would open a browser.
     mkdirSync(w.dir('bin')); writeFileSync(join(w.dir('bin'), 'xdg-open'), '#!/bin/sh\n', { mode: 0o755 });
@@ -73,15 +74,15 @@ describe('the switch to Queen Bee', () => {
     const stop = async () => { if (existsSync(running)) await (await page()).call('quit'); }; cleanup.push(stop);
 
     expect(await handOver(home)).toBe(true);
-    let p = await page(); expect(p.setup().queen).toEqual({ on: true, ready: true }); expect(p.setup().update.version).toBe('1.0.0');
+    let p = await page(); expect(p.setup().queen).toEqual({ on: true, ready: true }); expect(p.setup().update.version).toBe(VERSION);
     // A second start shows the one that is open.
     expect(await handOver(home)).toBe(true); expect(p.gone()).toBe(false);
 
     // An update that can't start gives way to the version before.
-    s.now.version = '1.0.1'; s.now.exe = Buffer.from('broken'); s.now.sha = createHash('sha256').update('broken').digest('hex');
+    s.now.version = '99.0.1'; s.now.exe = Buffer.from('broken'); s.now.sha = createHash('sha256').update('broken').digest('hex');
     await p.call('checkUpdate'); await until(() => p.setup().update.status === 'new', 'update'); await p.call('installUpdate');
-    await until(() => p.gone() && starts() === 1 && !existsSync(running), 'restart'); expect(read(file)).toMatchObject({ on: true, version: '1.0.1', previous: '1.0.0' });
-    expect(await handOver(home)).toBe(true); expect(read(file)).toMatchObject({ on: true, version: '1.0.0' });
+    await until(() => p.gone() && starts() === 1 && !existsSync(running), 'restart'); expect(read(file)).toMatchObject({ on: true, version: '99.0.1', previous: VERSION });
+    expect(await handOver(home)).toBe(true); expect(read(file)).toMatchObject({ on: true, version: VERSION });
 
     p = await page(); await p.call('switchEdition'); await until(() => p.gone() && starts() === 2 && !existsSync(running), 'way back');
     expect(read(file).on).toBe(false); expect(await handOver(home)).toBe(false);

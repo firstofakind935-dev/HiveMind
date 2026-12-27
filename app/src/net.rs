@@ -153,7 +153,7 @@ pub fn connect(address: &str, headers: &[(&str, &str)], max: usize) -> Result<We
     let host = url.host_str().ok_or(Refused::Unreachable)?.trim_matches(['[', ']']).to_string();
     let wait = Duration::from_secs(8);
     let port = url.port_or_known_default().unwrap_or(80);
-    let proxy = if url.scheme() == "wss" { ureq::Proxy::try_from_env() } else { None };
+    let proxy = if url.scheme() == "wss" { ureq::Proxy::try_from_env().filter(|_| !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1")) } else { None };
     let (to, at) = proxy.as_ref().map_or((host.as_str(), port), |p| (p.host(), p.port()));
     let all: Vec<_> = (to, at).to_socket_addrs().map_err(gone)?.collect();
     let mut tcp = all.iter().find_map(|a| TcpStream::connect_timeout(a, wait).ok()).ok_or(Refused::Unreachable)?;
@@ -168,8 +168,10 @@ pub fn connect(address: &str, headers: &[(&str, &str)], max: usize) -> Result<We
         if said.get(9..12) != Some(b"200") { return Err(Refused::Unreachable) }
     }
     let stream = if url.scheme() == "wss" {
-        use rustls_platform_verifier::ConfigVerifierExt;
-        let tls = rustls::ClientConfig::with_platform_verifier().map_err(|_| Refused::Unreachable)?;
+        use rustls_platform_verifier::BuilderVerifierExt;
+        // Named, because rustls crashes when it finds two and has to choose.
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider())).with_safe_default_protocol_versions()
+            .and_then(|b| b.with_platform_verifier()).map_err(|_| Refused::Unreachable)?.with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from(host).map_err(|_| Refused::Unreachable)?;
         Either::A(rustls::StreamOwned::new(rustls::ClientConnection::new(Arc::new(tls), name).map_err(|_| Refused::Unreachable)?, tcp))
     } else { Either::B(tcp) };
@@ -240,6 +242,19 @@ mod tests {
     impl Read for Shaky { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { self.step()?; self.from.read(b) } }
     impl Write for Shaky { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.step()?; let n = b.len().min(3); self.to.lock().unwrap().extend(&b[..n]); Ok(n) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
     impl Turns for Shaky { fn turn(&self) -> std::io::Result<()> { Ok(()) } }
+
+    #[test]
+    fn a_secure_connection_says_hello() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("wss://127.0.0.1:{}/live", server.local_addr().unwrap().port());
+        let client = std::thread::spawn(move || connect(&url, &[], 1000).is_err());
+        let (mut s, _) = server.accept().unwrap();
+        let mut first = [0; 3];
+        s.read_exact(&mut first).unwrap();
+        assert_eq!(first[..2], [22, 3], "a TLS hello");
+        drop(s);
+        assert!(client.join().expect("no crash"), "not a real server");
+    }
 
     #[test]
     fn an_interrupted_wait_keeps_the_connection() {

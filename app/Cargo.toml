@@ -1,6 +1,6 @@
 [package]
 name = "hivemind"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "HiveMind Queen Bee: HiveMind in one small program."
 publish = false
@@ -13,7 +13,7 @@ dunce = "1"
 if-addrs = "0.13"
 regex = "1"
 ring = "0.17"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
