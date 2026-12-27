@@ -8,7 +8,7 @@ const VERSION = 1;
 const HEAD = 1 + 4 + 16 + 12;
 const derive = (key: Uint8Array, salt: Uint8Array | string, use: string): Buffer => Buffer.from(hkdfSync('sha256', key, salt, `hivemind:${use}`, 32));
 
-export const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+export const sha256 = (text: string | Uint8Array): string => createHash('sha256').update(text).digest('hex');
 export const newKey = (): Buffer => randomBytes(32);
 /** What a new member shows the server. It can't be turned back into the key. */
 export const joinToken = (key: Buffer, group: string): string => derive(key, group, 'join').toString('base64url');

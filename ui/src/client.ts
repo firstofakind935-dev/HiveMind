@@ -21,6 +21,8 @@ class Client {
   chat: ChatMessage[] = [];
   /** Only set when HiveMind was started with its start page. */
   setup: SetupState | null = null;
+  /** Where this PC serves the project's files. */
+  view = '';
   link: Link = 'connecting';
   private readonly token = takeToken();
   private socket: WebSocket | null = null;
@@ -40,7 +42,8 @@ class Client {
       else if (m.type === 'setup') {
         this.setup = m.setup; this.link = 'open';
         if (!m.setup.open) { this.state = null; this.events = []; this.chat = []; }
-      } else if (m.type === 'consoleAll') this.events = m.events;
+      } else if (m.type === 'view') this.view = m.at;
+      else if (m.type === 'consoleAll') this.events = m.events;
       else if (m.type === 'console') this.events = [...this.events, m.event].slice(-1000);
       else if (m.type === 'chatAll') this.chat = m.messages;
       else if (m.type === 'chat') this.chat = [...this.chat, m.message].slice(-1000);

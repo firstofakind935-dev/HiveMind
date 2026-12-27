@@ -120,6 +120,14 @@ Claude runs on a key stop at about $5 each; change that in Settings. Codex has n
 
 **Add files** copies files from your PC into the project's `files` folder and puts their names in your prompt. Everyone in the project gets them. Up to 50 MB each. Claude can look at pictures and PDFs. Codex only reads text files here.
 
+## Files: edit and view
+
+**Files** at the top shows the whole project.
+
+- **Code.** Edit any text file up to 2 MB. **Save and share** (Ctrl+S) sends it to everyone. If the file changed since you opened it, HiveMind saves nothing and tells you. Unsaved text stays when you close the app.
+- **3D models.** glTF, GLB, OBJ and STL. Turn, zoom, and move the parts that the model has as animations, such as flaps or a propeller. The view follows new versions, also an export from Blender into the folder. Models with Draco, Meshopt or KTX2 compression don't open, and only DXT1, DXT3 and DXT5 textures show from `.dds` files.
+- **Pictures**, and **web pages** with their scripts. Pages run in a locked box: no internet, no saved data, and no way to HiveMind or to files that Git ignores.
+
 ## Model, effort and usage
 
 Next to your prompt box you can pick the **model** and the **effort** for each AI. For Claude, **Opus (newest)** moves to new versions by itself, and **Opus 5.5** stays on that version. They count from your next prompt, in the same chat. Teammates see which model you picked. If your plan lacks a model, the AI says so and you pick another.

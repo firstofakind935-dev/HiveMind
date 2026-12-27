@@ -2,7 +2,7 @@ use crate::ai::{Adapter, Adapters, Check, Model, Outcome, Run, not_ready};
 use crate::git::Opt;
 use crate::keys::{KeyStore, hide_keys, hivemind_home};
 use crate::live::*;
-use crate::policy::MAX_FILE_BYTES;
+use crate::policy::{MAX_FILE_BYTES, blocked_reason, fold_path};
 use crate::prompt::build_prompt;
 use crate::records::{ChangeRecord, or};
 use crate::state::*;
@@ -11,7 +11,7 @@ use crate::team::*;
 use crate::tools::FileTools;
 use crate::util::*;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::MAIN_SEPARATOR;
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::JoinHandle;
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 const MAX_CONSOLE: usize = 1000;
 const MAX_PROMPT: usize = 200_000;
 const MAX_INBOX: usize = 20;
+const MAX_SHOWN: usize = 5000;
 const NO_GROUP: &str = "This project has no group.";
 const ADD_KEY: &str = "Add your API key in Settings.";
 
@@ -46,6 +47,7 @@ struct Inner {
     conflict: Option<Vec<ConflictFile>>, fixed_by: Option<Helper>,
     changes: Vec<ChangeRecord>, whats_new: Vec<ChangeRecord>,
     project: String, lock: Option<FolderLock>,
+    shown: HashMap<String, String>,
 }
 
 /// One person's app. `prompt` is the only thing that starts an AI, and only the local page calls it.
@@ -449,7 +451,7 @@ impl HiveApp {
 
     /// Everything the local page may ask. None when there is no such call.
     pub fn call(&self, name: &str, args: &Value) -> Option<R<Value>> {
-        let known = ["prompt", "addFile", "stop", "setAi", "setModel", "checkUsage", "setAccess", "setKey", "setSettings", "overflow", "chat", "getInvite", "removeMember", "newChat", "recheckAi", "sync", "ackSeen", "diff", "undo", "approve", "resolve", "finishConflict", "getInstructions", "saveInstructions"];
+        let known = ["prompt", "listFiles", "saveFile", "addFile", "stop", "setAi", "setModel", "checkUsage", "setAccess", "setKey", "setSettings", "overflow", "chat", "getInvite", "removeMember", "newChat", "recheckAi", "sync", "ackSeen", "diff", "undo", "approve", "resolve", "finishConflict", "getInstructions", "saveInstructions"];
         known.contains(&name).then(|| self.answer(name, args))
     }
     fn answer(&self, name: &str, args: &Value) -> R<Value> {
@@ -458,6 +460,31 @@ impl HiveApp {
         let relay = || self.engine.relay.as_ref().ok_or_else(|| err(NO_GROUP));
         match name {
             "prompt" => self.start_prompt(text("text").into(), args["fixConflict"] == true, false)?,
+            "listFiles" => {
+                // Skipped files stay out: a page in the viewer can read all of these, and teammates have them anyway.
+                let out = self.engine.git.with(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"], Opt::default())?.stdout;
+                let paths: BTreeSet<String> = String::from_utf8_lossy(&out).split('\0').filter(|p| !p.is_empty() && !p.starts_with(".hivemind/") && blocked_reason(p).is_none()).map(String::from).collect();
+                let more = paths.len() > MAX_SHOWN;
+                let (mut files, mut shown) = (vec![], HashMap::new());
+                for path in paths.into_iter().take(MAX_SHOWN) {
+                    let Some(st) = std::fs::symlink_metadata(self.engine.folder().join(&path)).ok().filter(|st| st.is_file()) else { continue };
+                    let time = st.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default().as_nanos();
+                    files.push(json!({ "path": path, "stamp": format!("{time}-{}", st.len()) }));
+                    shown.insert(fold_path(&path), path);
+                }
+                self.i().shown = shown;
+                return Ok(json!({ "files": files, "more": more }))
+            }
+            "saveFile" => {
+                self.idle()?;
+                let Some(new) = args["text"].as_str() else { return fail("Give the text.") };
+                let turn = self.engine.turn();
+                if self.engine.in_merge() { return fail("Settle the conflict first.") }
+                let hash = FileTools::new(self.engine.folder())?.replace(text("path"), new, text("hash"))?;
+                drop(turn);
+                self.request_sync();
+                return Ok(json!({ "hash": hash }))
+            }
             "addFile" => {
                 self.idle()?;
                 let path = self.add_file(text("name"), args["data"].as_str())?;
@@ -578,6 +605,12 @@ impl HiveApp {
         self.tell_status();
         self.changed();
         Ok(())
+    }
+
+    /// A file from the last list. Models made on Windows often spell names in another case.
+    pub fn view(&self, path: &str) -> Option<Vec<u8>> {
+        let real = self.i().shown.get(&fold_path(path)).cloned()?;
+        FileTools::new(self.engine.folder()).ok()?.bytes(&real).ok()
     }
 
     fn instructions(&self) -> R<(String, String)> {

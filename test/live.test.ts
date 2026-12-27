@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { get as httpGet } from 'node:http';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -250,6 +251,45 @@ describe('local page', () => {
     expect(index.status).toBe(200); expect(index.headers.get('content-security-policy')).toContain("default-src 'none'");
     expect(await index.text()).not.toContain(t.ui.token);
     for (const p of ['/..%2f..%2fpackage.json', '/%2e%2e/cli.js', '/..%5c..%5cpackage.json']) expect((await fetch(`${t.good}${p}`)).status).toBe(404);
+  });
+  it('shows project files in a locked box and nothing private', async () => {
+    const t = await page(); const at = (f: string) => join(t.a.folder, f);
+    mkdirSync(at('model')); mkdirSync(at('.claude'));
+    writeFileSync(at('model/Tex é.PNG'), Buffer.from([1, 0, 2])); writeFileSync(at('game.html'), '<script>1</script>');
+    writeFileSync(at('.gitignore'), 'local.txt\n'); writeFileSync(at('local.txt'), 'mine'); writeFileSync(at('.env'), 'KEY=1'); writeFileSync(at('.claude/x.json'), '{}');
+    if (process.platform !== 'win32') symlinkSync('/etc/passwd', at('link.txt'));
+    const c = await t.connect(t.good, t.ui.token); const view = `${t.good}${String(c.got.find((m) => m.type === 'view')!.at)}`;
+    expect((await fetch(`${view}game.html`)).status).toBe(404); // nothing before the list
+    const paths = (await t.app.calls.listFiles({})).files.map((f: { path: string }) => f.path);
+    expect(paths).toEqual(expect.arrayContaining(['.gitignore', 'INSTRUCTIONS.md', 'game.html', 'model/Tex é.PNG']));
+    for (const p of paths) expect(p).not.toMatch(/local|env|claude\/|link|hivemind\//);
+    const game = await fetch(`${view}game.html?x`); const box = game.headers.get('content-security-policy')!;
+    expect(game.headers.get('content-type')).toContain('text/html'); expect(await game.text()).toBe('<script>1</script>');
+    expect(box).toMatch(/^sandbox allow-scripts allow-pointer-lock;/); expect(box).not.toMatch(/same-origin|https:|\*/); expect(box).toContain(`default-src ${view} data:`);
+    const tex = await fetch(`${view}MODEL/${encodeURIComponent('tex é.png')}`); // another case, as in models from Windows
+    expect(tex.headers.get('content-type')).toBe('image/png'); expect([...new Uint8Array(await tex.arrayBuffer())]).toEqual([1, 0, 2]);
+    for (const p of ['local.txt', '.env', '.claude/x.json', 'link.txt', '.git/config', '..%2f..%2fetc/passwd', '%2e%2e/x', '%zz', '']) expect((await fetch(`${view}${p}`)).status, p).toBe(404);
+    expect((await fetch(`${t.good}/view/wrong/game.html`)).status).toBe(404);
+    // The box's own name for this PC opens the project files and nothing else.
+    const ask = (path: string, host: string) => new Promise<number>((done) => { httpGet({ host: '127.0.0.1', port: t.ui.port, path, headers: { Host: host } }, (r) => { r.resume(); done(r.statusCode!); }); });
+    const file = `${new URL(view).pathname}game.html`;
+    expect(await ask(file, `localhost:${t.ui.port}`)).toBe(200); expect(await ask('/', `localhost:${t.ui.port}`)).toBe(403); expect(await ask(file, `evil.example:${t.ui.port}`)).toBe(403);
+  });
+  it('saves from the editor, but never over a newer file', async () => {
+    const t = await page(); const file = join(t.a.folder, 'code.js'); const text = '\ufeffa\r\nb é\r\n';
+    writeFileSync(file, 'old'); await t.app.calls.listFiles({});
+    const c = await t.connect(t.good, t.ui.token); const view = `${t.good}${String(c.got.find((m) => m.type === 'view')!.at)}`;
+    await until(() => !t.app.state().aiRunning, 'idle');
+    const hash = (await fetch(`${view}code.js`)).headers.get('etag')!.replaceAll('"', '');
+    const next = (await t.app.calls.saveFile({ path: 'code.js', text, hash })).hash;
+    expect(readFileSync(file, 'utf8')).toBe(text); expect((await fetch(`${view}code.js`)).headers.get('etag')).toBe(`"${next}"`);
+    await expect(t.app.calls.saveFile({ path: 'code.js', text: 'late', hash })).rejects.toThrow(/changed since you opened it/);
+    writeFileSync(file, 'theirs');
+    await expect(t.app.calls.saveFile({ path: 'code.js', text: 'late', hash: next })).rejects.toThrow(/changed since you opened it/);
+    expect(readFileSync(file, 'utf8')).toBe('theirs');
+    for (const path of ['new.js', '../x', '.env', '.git/config', '.claude/x.json', 'CHANGES.md', '']) await expect(t.app.calls.saveFile({ path, text: 'x', hash: '' })).rejects.toThrow();
+    expect(existsSync(join(t.a.folder, 'new.js'))).toBe(false);
+    await expect(t.app.calls.saveFile({ path: 'code.js', text: 'x'.repeat(2 * 1024 * 1024 + 1), hash: '' })).rejects.toThrow(/too big/);
   });
   it('keeps quick picks in order', async () => {
     const t = await page(); const c = await t.connect(t.good, t.ui.token);

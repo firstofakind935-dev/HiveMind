@@ -56,6 +56,10 @@ used through its official CLI and their own login, or an API key if they choose.
   limits come from `codex app-server`; "ultra" and "persistent" effort are hidden because they need features that are off.
 - **Usage** for Claude arrives in `rate_limit_event` of a run. There is no free way to read it, so only a run or a click does.
 - **Cost** totals from both AIs cover the whole chat. `counted` in the local state keeps the last total to find one run's share.
+- **Viewer.** `/view/<secret>/` serves only files from the last list: what Git tracks or would add, minus blocked paths. So a page can read
+  nothing that teammates don't have. It gets a `sandbox` policy (no origin, no internet) and runs from `localhost`, not `127.0.0.1`,
+  because only another site gets its own process, and a stuck page would freeze the app otherwise. 3D models are read by the app's own page.
+- **Editor saves** carry the hash of the file as it was opened. Any other hash on disk refuses the save.
 - **Start page** refuses folders that would give the AI too much (home, Desktop, drives), and asks first when a folder already
   has an online repo or sits in a cloud folder. "Just me" uses a bare repo in `~/.hivemind/history` as origin, so the sync
   engine works the same with or without GitHub.

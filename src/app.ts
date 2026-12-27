@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import type { AiAdapter, AiResult } from './adapters/types.js';
 import type { Access, AiId, AiInfo, AiLimit, AiModel, AiNote, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, ConsoleKind, KeySpend, UiCalls } from './shared/types.js';
@@ -12,7 +13,7 @@ import type { RelayLive } from './relay-live.js';
 import type { Relay } from './relay.js';
 import { buildPrompt } from './prompt.js';
 import { FileTools } from './mcp-files.js';
-import { MAX_FILE_BYTES } from './policy.js';
+import { blockedReason, foldPath, MAX_FILE_BYTES } from './policy.js';
 import type { SyncEngine } from './sync.js';
 import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
 import { errorText, newId, oneLine, plainText } from './util.js';
@@ -31,6 +32,7 @@ export interface AppOptions {
 const MAX_CONSOLE = 1000;
 const MAX_PROMPT = 200_000;
 const MAX_INBOX = 20;
+const MAX_SHOWN = 5000;
 const WRITES = /^(?:Write|Edit|write|delete|write_file|edit_file|delete_file) (.+)$/;
 
 /**
@@ -40,6 +42,7 @@ const WRITES = /^(?:Write|Edit|write|delete|write_file|edit_file|delete_file) (.
  * Events: state, console(event), consoleReset, chat(message), chatReset
  */
 export class HiveApp extends EventEmitter {
+  private shown = new Map<string, string>();
   readonly console: ConsoleEvent[] = [];
   readonly chat: ChatMessage[] = [];
   private readonly keys: KeyStore;
@@ -435,6 +438,28 @@ export class HiveApp extends EventEmitter {
 
   readonly calls: { [K in keyof UiCalls]: (args: UiCalls[K]['args']) => Promise<UiCalls[K]['result']> } = {
     prompt: async ({ text, fixConflict }) => { this.startPrompt(String(text ?? ''), fixConflict === true); return null; },
+    listFiles: async () => {
+      // Skipped files stay out: a page in the viewer can read all of these, and teammates have them anyway.
+      const { stdout } = await this.engine.git.run(['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+      const paths = [...new Set(stdout.toString('utf8').split('\0'))].filter((p) => p && !p.startsWith('.hivemind/') && !blockedReason(p)).sort();
+      const all = await Promise.all(paths.slice(0, MAX_SHOWN).map(async (path) => {
+        const st = await lstat(join(this.engine.folder, path)).catch(() => null);
+        return st?.isFile() ? { path, stamp: `${st.mtimeMs}-${st.size}` } : null;
+      }));
+      const files = all.filter((f) => f !== null);
+      this.shown = new Map(files.map((f) => [foldPath(f.path), f.path]));
+      return { files, more: paths.length > MAX_SHOWN };
+    },
+    saveFile: async ({ path, text, hash }) => {
+      this.idle();
+      if (typeof text !== 'string') throw new Error('Give the text.');
+      const next = await this.engine.exclusive(async () => {
+        if (await this.engine.inMerge()) throw new Error('Settle the conflict first.');
+        return new FileTools(this.engine.folder).replace(path, text, hash);
+      });
+      this.requestSync();
+      return { hash: next };
+    },
     addFile: async ({ name, data }) => {
       this.idle();
       if (typeof name !== 'string' || !name || typeof data !== 'string') throw new Error('Choose a file first.');
@@ -559,6 +584,12 @@ export class HiveApp extends EventEmitter {
       return { hash: next };
     },
   };
+
+  /** A file from the last list. Models made on Windows often spell names in another case. */
+  view(path: string): Buffer | null {
+    const real = this.shown.get(foldPath(path));
+    try { return real === undefined ? null : new FileTools(this.engine.folder).bytes(real); } catch { return null; }
+  }
 
   private readInstructions(): { text: string; hash: string } {
     const file = join(this.engine.folder, 'INSTRUCTIONS.md');

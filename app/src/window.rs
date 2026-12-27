@@ -44,13 +44,14 @@ pub fn run(ui_port: u16, handover: bool) -> R<()> {
     }
     let behind = Arc::new(Behind::open(ui_port, shell.clone())?);
     let origin = behind.url.split('#').next().unwrap_or("").to_string();
+    let boxed = format!("{}view/", origin.replace("127.0.0.1", "localhost"));
     // The web view keeps its own files here, not next to the program.
     let mut context = WebContext::new(Some(crate::keys::hivemind_home().join("queen").join("webview")));
     let titles = shell.clone();
     let view = WebViewBuilder::new_with_web_context(&mut context).with_url(&behind.url).with_clipboard(true).with_devtools(false)
         .with_background_color((0xe4, 0xe2, 0xef, 255))
         // Only HiveMind's own page may show in this window. Web links go to the normal browser.
-        .with_navigation_handler(move |to| to.starts_with(&origin))
+        .with_navigation_handler(move |to| to.starts_with(&origin) || to.starts_with(&boxed))
         .with_new_window_req_handler(|to, _| { if to.starts_with("https://") { open_page(&to) } NewWindowResponse::Deny })
         .with_document_title_changed_handler(move |t| titles.ask(Ask::Title(t)))
         .build(&window).map_err(|e| { behind.close(); bad(&e) })?;

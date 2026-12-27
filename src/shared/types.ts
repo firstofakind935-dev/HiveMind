@@ -107,6 +107,10 @@ export interface AppState {
 export interface UiCalls {
   prompt: { args: { text: string; fixConflict?: boolean }; result: null };
   /** Puts a file from this PC in the project. data is base64. */
+  /** Every file teammates can have too. `stamp` changes when the file does. */
+  listFiles: { args: Record<string, never>; result: { files: { path: string; stamp: string }[]; more: boolean } };
+  /** `hash` is the one the file had when it was opened. */
+  saveFile: { args: { path: string; text: string; hash: string }; result: { hash: string } };
   addFile: { args: { name: string; data: string }; result: { path: string } };
   stop: { args: Record<string, never>; result: null };
   setAi: { args: { id: AiId }; result: null };

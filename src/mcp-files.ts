@@ -7,8 +7,9 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve, type McpTool } from './mcp.js';
-import { blockedReason, foldPath } from './policy.js';
+import { blockedReason, foldPath, MAX_FILE_BYTES } from './policy.js';
 import { askApp } from './team.js';
+import { sha256 } from './lock.js';
 import { isInside } from './util.js';
 
 const MAX_READ = 2 * 1024 * 1024;
@@ -44,17 +45,35 @@ export class FileTools {
     return { full, rel };
   }
 
-  private load(full: string): string {
+  private raw(full: string, max: number): Buffer {
     const fd = openSync(full, constants.O_RDONLY | NOFOLLOW);
     try {
       const st = fstatSync(fd);
       if (!st.isFile()) throw new Error('Not a file.');
       if (st.nlink > 1) throw new Error('Not allowed: this file is linked from somewhere else.');
-      if (st.size > MAX_READ) throw new Error('File is too big to read.');
-      const data = readFileSync(fd);
-      if (data.subarray(0, 8000).includes(0)) throw new Error('Not a text file.');
-      return data.toString('utf8');
+      if (st.size > max) throw new Error('File is too big to read.');
+      return readFileSync(fd);
     } finally { closeSync(fd); }
+  }
+
+  private load(full: string): string {
+    const data = this.raw(full, MAX_READ);
+    if (data.subarray(0, 8000).includes(0)) throw new Error('Not a text file.');
+    return data.toString('utf8');
+  }
+
+  /** For the viewer on this PC. */
+  bytes(path: string): Buffer { return this.raw(this.locate(path, false).full, MAX_FILE_BYTES); }
+
+  /** For the editor in the app. Never writes over a file that is not the one that was opened. */
+  replace(path: unknown, text: string, hash: unknown): string {
+    if (Buffer.byteLength(text) > MAX_READ) throw new Error('That file is too big for the editor. It can be 2 MB at most.');
+    const { full, rel } = this.locate(path, true);
+    let now = '';
+    try { now = sha256(this.raw(full, MAX_READ)); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    if (!now || now !== hash) throw new Error(`${rel} changed since you opened it. Nothing was saved. Copy your text, load the new version, and try again.`);
+    this.store(full, text);
+    return sha256(text);
   }
 
   private store(full: string, text: string): void {

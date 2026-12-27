@@ -115,7 +115,7 @@ impl FileTools {
         Ok((full, rel))
     }
 
-    fn load(&self, full: &Path) -> R<String> {
+    fn raw(&self, full: &Path, max: u64) -> R<Vec<u8>> {
         let mut o = OpenOptions::new();
         o.read(true);
         no_links(&mut o);
@@ -123,11 +123,28 @@ impl FileTools {
         let st = f.metadata()?;
         if !st.is_file() { return fail("Not a file.") }
         if links(&f)? > 1 { return fail(LINKED) }
-        if st.len() > MAX_READ { return fail("File is too big to read.") }
+        if st.len() > max { return fail("File is too big to read.") }
         let mut data = vec![];
         f.read_to_end(&mut data)?;
+        Ok(data)
+    }
+
+    fn load(&self, full: &Path) -> R<String> {
+        let data = self.raw(full, MAX_READ)?;
         if data.iter().take(8000).any(|b| *b == 0) { return fail("Not a text file.") }
         Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    /// For the viewer on this PC.
+    pub fn bytes(&self, path: &str) -> R<Vec<u8>> { self.raw(&self.locate(Some(path), false)?.0, MAX_FILE_BYTES) }
+
+    /// For the editor in the app. Never writes over a file that is not the one that was opened.
+    pub fn replace(&self, path: &str, text: &str, hash: &str) -> R<String> {
+        if text.len() as u64 > MAX_READ { return fail("That file is too big for the editor. It can be 2 MB at most.") }
+        let (full, rel) = self.locate(Some(path), true)?;
+        if !full.exists() || sha256(self.raw(&full, MAX_READ)?) != hash { return fail(format!("{rel} changed since you opened it. Nothing was saved. Copy your text, load the new version, and try again.")) }
+        self.store(&full, text)?;
+        Ok(sha256(text))
     }
 
     fn store(&self, full: &Path, text: &str) -> R<()> {

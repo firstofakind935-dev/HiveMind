@@ -8,10 +8,13 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { HiveApp } from './app.js';
 import type { Setup } from './setup.js';
 import { parse, sameText } from './hub.js';
+import { sha256 } from './lock.js';
 import { errorText, isInside } from './util.js';
 
 const PAGE = fileURLToPath(new URL('./ui', import.meta.url));
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+/** What the viewer may hand out. Anything else is only bytes. */
+const VIEW_TYPES: Record<string, string> = { ...TYPES, '.htm': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.json': 'application/json', '.gltf': 'model/gltf+json', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.avif': 'image/avif', '.woff': 'font/woff', '.ttf': 'font/ttf', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm' };
 
 /**
  * The page on this PC. Listens on 127.0.0.1 only. A socket needs the right Host and Origin,
@@ -20,6 +23,8 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 export class UiServer {
   readonly token = randomBytes(32).toString('base64url');
   port = 0;
+  /** The secret address of the project's files. It opens nothing else. */
+  private readonly view = `/view/${randomBytes(32).toString('base64url')}/`;
   private readonly setup: Setup | null;
   private readonly http: Server;
   private readonly wss: WebSocketServer;
@@ -38,11 +43,25 @@ export class UiServer {
   constructor(shown: HiveApp | Setup, private readonly page = PAGE) {
     this.setup = 'state' in shown && 'leave' in shown.calls ? (shown as Setup) : null;
     this.http = createServer((req, res) => {
+      const here = `http://127.0.0.1:${this.port}`;
       const headers = {
-        'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src ws://127.0.0.1:${this.port}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src ws://127.0.0.1:${this.port} ${here}/view/ data: blob:; frame-src http://localhost:${this.port}/view/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', 'Cross-Origin-Resource-Policy': 'same-origin',
       };
-      if (!this.goodHost(req) || req.method !== 'GET') { res.writeHead(403, headers).end('Forbidden'); return; }
+      // Pages from the project run under another name for this PC, so the browser gives them a process of their own and a stuck one can't freeze the app.
+      const boxed = req.headers.host === `localhost:${this.port}` && !!req.url?.startsWith(this.view);
+      if (!(boxed || this.goodHost(req)) || req.method !== 'GET') { res.writeHead(403, headers).end('Forbidden'); return; }
+      if (req.url?.startsWith(this.view)) {
+        // Teammates' files: a page in here gets no origin, no internet and no way to the rest of the app.
+        const box = { ...headers, 'Content-Security-Policy': `sandbox allow-scripts allow-pointer-lock; default-src http://${req.headers.host}${this.view} data: blob: 'unsafe-inline' 'unsafe-eval'; base-uri 'none'; form-action 'none'; frame-ancestors ${here}`,
+          'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'X-DNS-Prefetch-Control': 'off' };
+        let path = '';
+        try { path = decodeURIComponent(req.url.slice(this.view.length).split(/[?#]/)[0]!); } catch { /* not found */ }
+        const data = this.app?.view(path);
+        if (!data) { res.writeHead(404, box).end('Not found'); return; }
+        res.writeHead(200, { ...box, 'Access-Control-Expose-Headers': 'ETag', ETag: `"${sha256(data)}"`, 'Content-Type': VIEW_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream' }).end(data);
+        return;
+      }
       let file: string;
       try { file = join(this.page, normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname))); } catch { res.writeHead(400, headers).end(); return; }
       if (file === join(this.page, '/') || file === this.page) file = join(this.page, 'index.html');
@@ -72,6 +91,7 @@ export class UiServer {
     const send = (o: object): void => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(o)); };
     if (this.setup) send({ type: 'setup', setup: { ...this.setup.state(), open: !!this.app } });
     if (!this.app) return;
+    send({ type: 'view', at: this.view });
     send({ type: 'consoleAll', events: this.app.console });
     send({ type: 'chatAll', messages: this.app.chat });
     send({ type: 'state', state: this.app.state() });
