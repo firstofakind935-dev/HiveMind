@@ -47,7 +47,9 @@ export function must(got: string, want: string, e: SyncEngine): void {
 
 export async function until(check: () => boolean | Promise<boolean>, what: string, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
-  while (!(await check())) {
+  // Git takes a file away for a moment when it puts a new version there.
+  const now = async (): Promise<boolean> => { try { return await check(); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false; throw e; } };
+  while (!(await now())) {
     if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 25));
   }
