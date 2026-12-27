@@ -120,6 +120,11 @@ Start-Sleep 1; Shot 'queen-folder-window'
 [Hive.Win]::PostMessageW([Hive.Win]::GetDlgItem([IntPtr]$window.Current.NativeWindowHandle, 2), 0xF5, 0, 0) | Out-Null
 if (!$page.WaitForExit(90000)) { Explain; throw 'The Queen Bee check hangs' }
 if ($page.ExitCode -ne 0) { Explain; throw 'The Queen Bee check failed' }
+$main = Wait-For 'regular HiveMind' { if (Test-Path $running) { Get-Process HiveMind -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'HiveMind' } | Select-Object -First 1 } } 60
+if (Get-Process 'HiveMind Queen Bee' -ErrorAction SilentlyContinue) { throw 'Queen Bee is still running' }
+if (!(Engines)) { throw 'This is not regular HiveMind' }
+Start-Sleep 2; Shot 'went-back'
+$main.CloseMainWindow() | Out-Null
 Wait-For 'HiveMind to quit' { !(Test-Path $running) -and !(Engines) -and !(Get-Process HiveMind* -ErrorAction SilentlyContinue) } | Out-Null
 Start-Sleep 2
 'Upgraded to Queen Bee and went back'

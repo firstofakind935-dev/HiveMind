@@ -39,11 +39,8 @@ try {
   await page.waitForSelector('button.hex.pick:not(.busy)', { timeout: 60_000 });
   console.log('Opened the project and the folder window');
   await away('text=Back to regular HiveMind');
-  await connect(9333);
-  await page.waitForSelector('text=Upgrade to Queen Bee');
-  await away('text=Quit HiveMind');
+  // Queen Bee starts HiveMind like the user does, without a way in for this check. check.ps1 looks at that window.
   if (errors.length) throw new Error(errors.join('; '));
-  console.log('Went back');
 } catch (e) {
   console.error(e.message);
   await page?.screenshot({ path: `${shots}/queen-failed.png` }).catch(() => undefined);
