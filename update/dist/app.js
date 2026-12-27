@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { sharedEfforts } from './shared/types.js';
 import { MAX_CHAT } from './hub.js';
@@ -8,12 +9,13 @@ import { hideKeys, KeyStore } from './keys.js';
 import { LiveClient } from './live.js';
 import { buildPrompt } from './prompt.js';
 import { FileTools } from './mcp-files.js';
-import { MAX_FILE_BYTES } from './policy.js';
+import { blockedReason, foldPath, MAX_FILE_BYTES } from './policy.js';
 import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
 import { errorText, newId, oneLine, plainText } from './util.js';
 const MAX_CONSOLE = 1000;
 const MAX_PROMPT = 200_000;
 const MAX_INBOX = 20;
+const MAX_SHOWN = 5000;
 const WRITES = /^(?:Write|Edit|write|delete|write_file|edit_file|delete_file) (.+)$/;
 /**
  * One person's app. `prompt` is the only thing that starts an AI, and only the local page calls it.
@@ -23,6 +25,7 @@ const WRITES = /^(?:Write|Edit|write|delete|write_file|edit_file|delete_file) (.
  */
 export class HiveApp extends EventEmitter {
     options;
+    shown = new Map();
     console = [];
     chat = [];
     keys;
@@ -492,6 +495,30 @@ export class HiveApp extends EventEmitter {
         throw new Error('Wait until your AI is done, or stop it.'); }
     calls = {
         prompt: async ({ text, fixConflict }) => { this.startPrompt(String(text ?? ''), fixConflict === true); return null; },
+        listFiles: async () => {
+            // Skipped files stay out: a page in the viewer can read all of these, and teammates have them anyway.
+            const { stdout } = await this.engine.git.run(['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+            const paths = [...new Set(stdout.toString('utf8').split('\0'))].filter((p) => p && !p.startsWith('.hivemind/') && !blockedReason(p)).sort();
+            const all = await Promise.all(paths.slice(0, MAX_SHOWN).map(async (path) => {
+                const st = await lstat(join(this.engine.folder, path)).catch(() => null);
+                return st?.isFile() ? { path, stamp: `${st.mtimeMs}-${st.size}` } : null;
+            }));
+            const files = all.filter((f) => f !== null);
+            this.shown = new Map(files.map((f) => [foldPath(f.path), f.path]));
+            return { files, more: paths.length > MAX_SHOWN };
+        },
+        saveFile: async ({ path, text, hash }) => {
+            this.idle();
+            if (typeof text !== 'string')
+                throw new Error('Give the text.');
+            const next = await this.engine.exclusive(async () => {
+                if (await this.engine.inMerge())
+                    throw new Error('Settle the conflict first.');
+                return new FileTools(this.engine.folder).replace(path, text, hash);
+            });
+            this.requestSync();
+            return { hash: next };
+        },
         addFile: async ({ name, data }) => {
             this.idle();
             if (typeof name !== 'string' || !name || typeof data !== 'string')
@@ -655,6 +682,16 @@ export class HiveApp extends EventEmitter {
             return { hash: next };
         },
     };
+    /** A file from the last list. Models made on Windows often spell names in another case. */
+    view(path) {
+        const real = this.shown.get(foldPath(path));
+        try {
+            return real === undefined ? null : new FileTools(this.engine.folder).bytes(real);
+        }
+        catch {
+            return null;
+        }
+    }
     readInstructions() {
         const file = join(this.engine.folder, 'INSTRUCTIONS.md');
         if (existsSync(file) && !lstatSync(file).isFile())
