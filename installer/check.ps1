@@ -102,15 +102,24 @@ Start-Sleep 2
 
 # The switch to Queen Bee and back, with a pretend GitHub. HiveMind.exe opens Queen Bee by itself after the restart.
 $env:HIVEMIND_QUEEN_FEED = 'http://127.0.0.1:8899/queen.json'
+# Lets the check into Queen Bee's window. The variable may not count for an administrator, which the build PC is, so also the registry.
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9334'
+$policy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item $policy -Force | Out-Null
+Set-ItemProperty $policy 'HiveMind Queen Bee.exe' '--remote-debugging-port=9334'
+function Explain {
+  Shot 'failed'
+  Get-Process HiveMind*, msedgewebview2 -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, MainWindowTitle, Responding -AutoSize | Out-String -Width 200
+  Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ForEach-Object { $_.CommandLine } | Where-Object { $_ -notmatch '--type=' } | Out-String -Width 2000
+}
 Start-Process $exe '--remote-debugging-port=9333'
 $page = Start-Process node "installer\check-queen.mjs `"$((Get-Item HiveMind-Queen-Bee-win32-x64.exe).FullName)`" `"$shots`"" -PassThru -NoNewWindow
 $null = $page.Handle
-$window = Wait-For 'the folder window of Queen Bee' { if ($page.HasExited) { throw 'The Queen Bee check ended early' }; Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' } 90
+$window = Wait-For 'the folder window of Queen Bee' { if ($page.HasExited) { Explain | Out-Host; throw 'The Queen Bee check ended early' }; Find $ui::RootElement 'Descendants' $ui::NameProperty 'Choose a project folder' } 90
 Start-Sleep 1; Shot 'queen-folder-window'
 [Hive.Win]::PostMessageW([Hive.Win]::GetDlgItem([IntPtr]$window.Current.NativeWindowHandle, 2), 0xF5, 0, 0) | Out-Null
-if (!$page.WaitForExit(90000)) { Shot 'failed'; throw 'The Queen Bee check hangs' }
-if ($page.ExitCode -ne 0) { Shot 'failed'; throw 'The Queen Bee check failed' }
+if (!$page.WaitForExit(90000)) { Explain; throw 'The Queen Bee check hangs' }
+if ($page.ExitCode -ne 0) { Explain; throw 'The Queen Bee check failed' }
 Wait-For 'HiveMind to quit' { !(Test-Path $running) -and !(Engines) -and !(Get-Process HiveMind* -ErrorAction SilentlyContinue) } | Out-Null
 Start-Sleep 2
 'Upgraded to Queen Bee and went back'

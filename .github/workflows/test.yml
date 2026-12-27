@@ -128,6 +128,8 @@ jobs:
 
   installer-check:
     needs: [installer, queen]
+    # Needs only the Windows program, so it does not wait in vain for a Mac.
+    if: ${{ !cancelled() && needs.installer.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
