@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Git } from './git.js';
 import { errorText } from './util.js';
 const REPO = 'https://github.com/firstofakind935-dev/HiveMind.git';
-const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+export const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 export function newer(a, b) {
     const [x, y] = [a, b].map((v) => v.split('.').map(Number));
     for (let i = 0; i < 3; i++)
@@ -103,7 +103,7 @@ export class Updater extends EventEmitter {
     }
 }
 /** Virus scanners on Windows hold new files for a moment. */
-async function moveFolder(from, to) {
+export async function moveFolder(from, to) {
     for (let i = 0;; i++) {
         try {
             renameSync(from, to);

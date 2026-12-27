@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { adapters } from './adapters/index.js';
 import { hivemindHome } from './keys.js';
 import { DEFAULT_PORT } from './live.js';
+import { Queen } from './queen.js';
 import { openSession } from './session.js';
 import { Setup } from './setup.js';
 import { Updater } from './update.js';
@@ -94,7 +95,7 @@ async function startPage(uiPort, browser, inShell) {
     }
     catch { /* not running */ }
     if (typeof last.url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/#[\w-]+$/.test(last.url)) {
-        const alive = await fetch(last.url.split('#')[0], { signal: AbortSignal.timeout(1500) }).then(async (r) => r.ok && (await r.text()).includes('<title>HiveMind</title>')).catch(() => false);
+        const alive = await fetch(last.url.split('#')[0], { signal: AbortSignal.timeout(1500) }).then(async (r) => r.ok && (await r.text()).includes('<title>HiveMind')).catch(() => false);
         if (alive && shell) {
             shell.say({ type: 'url', url: last.url, mine: false });
             process.exit(0);
@@ -108,7 +109,8 @@ async function startPage(uiPort, browser, inShell) {
     }
     let quit = () => undefined;
     const updater = shell ? new Updater({ home: hivemindHome(), version: ownVersion(), base: Number(process.env.HIVEMIND_BASE) || 0, repo: process.env.HIVEMIND_UPDATE_REPO }) : undefined;
-    const setup = new Setup({ updater, restart: () => shell?.say({ type: 'restart' }), adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal) => shell.pick(signal) } : {}) });
+    const queen = shell ? new Queen(hivemindHome(), JSON.parse(process.env.HIVEMIND_APP ?? '[]')) : undefined;
+    const setup = new Setup({ updater, queen, restart: () => shell?.say({ type: 'restart' }), adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal) => shell.pick(signal) } : {}) });
     const ui = new UiServer(setup);
     quit = quitWith(async () => { rmSync(file, { force: true }); await setup.close(); }, ui);
     const url = await ui.listen(uiPort);
