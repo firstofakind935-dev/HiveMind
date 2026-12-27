@@ -420,7 +420,7 @@ describe('adding files', () => {
     const bytes = Buffer.from([0, 255, 1, 254, 13, 10]); const add = (name: string, data = bytes) => app.calls.addFile({ name, data: data.toString('base64') });
     expect(await add('my photo.png')).toEqual({ path: 'files/my photo.png' });
     expect(await add('my photo.png', Buffer.from('second'))).toEqual({ path: 'files/my photo (2).png' });
-    await until(() => has(t.B, 'files/my photo (2).png'), 'file at Ben');
+    await until(() => has(t.B, 'files/my photo (2).png') && has(t.B, 'files/my photo.png'), 'files at Ben');
     expect(readFileSync(join(t.B, 'files/my photo.png')).equals(bytes)).toBe(true);
     for (const bad of ['.env', 'id_rsa', '../../out.txt', 'a:b.txt', '']) await expect(add(bad), bad).rejects.toThrow();
     expect(existsSync(join(t.A, '..', 'out.txt'))).toBe(false);
