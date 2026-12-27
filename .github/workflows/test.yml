@@ -113,9 +113,11 @@ jobs:
         working-directory: app
       - run: npx vitest run test/switch.test.ts --reporter=verbose
       # The tests of regular HiveMind, on the Rust engine: alone, and in one group with regular HiveMind.
-      - run: QUEEN=all npx vitest run --reporter=verbose
+      - if: ${{ !cancelled() }}
+        run: QUEEN=all npx vitest run --reporter=verbose
         timeout-minutes: 10
-      - run: QUEEN=mixed npx vitest run --reporter=verbose test/live.test.ts test/relay.test.ts test/setup.test.ts test/sync.test.ts
+      - if: ${{ !cancelled() }}
+        run: QUEEN=mixed npx vitest run --reporter=verbose test/live.test.ts test/relay.test.ts test/setup.test.ts test/sync.test.ts
         timeout-minutes: 10
       - run: cargo build --locked --release && mv target/release/${{ matrix.file }} "HiveMind-Queen-Bee-${{ matrix.name }}${{ matrix.name == 'win32-x64' && '.exe' || '' }}"
         working-directory: app

@@ -28,7 +28,9 @@ function start(exe, waitMs) {
   return new Promise((done) => {
     if (!existsSync(exe)) { done(false); return; }
     // On its own, so it stays when this program ends.
-    const child = spawn(exe, ['start', '--handover'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    let child;
+    // Windows and Mac refuse a damaged program right here, not with an event.
+    try { child = spawn(exe, ['start', '--handover'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { done(false); return; }
     let said = '';
     const end = (up) => { clearTimeout(late); child.stdout?.destroy(); child.unref(); if (!up) child.kill(); done(up); };
     const late = setTimeout(() => end(false), waitMs);
