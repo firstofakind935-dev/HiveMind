@@ -255,10 +255,14 @@ describe('HiveMind server', () => {
 
   it('sends a big folder in steps', async () => {
     const w = world(); const srv = await serve(w.root); const a = await host(w.root, srv.url);
-    for (let i = 0; i < 6; i++) writeFileSync(join(w.root, 'a', `big${i}.bin`), randomBytes(48_000));
-    a.relay.maxSend = 240_000; const { engine } = a.s; await engine.sync();
-    expect(engine.info.status).toBe('idle'); expect(engine.info.skipped).toHaveLength(1); expect(engine.info.skipped[0]!.reason).toMatch(/waits/);
-    await engine.sync(); expect(engine.info).toMatchObject({ status: 'idle', skipped: [], unpushed: 0 });
+    const { engine } = a.s; const before = (await packs(a.relay.group)).length;
+    // Held, so the app's own background sync can't come in between. After that it may do any of the steps.
+    await engine.exclusive(async () => {
+      for (let i = 0; i < 6; i++) writeFileSync(join(w.root, 'a', `big${i}.bin`), randomBytes(48_000));
+      a.relay.maxSend = 240_000;
+    });
+    await engine.sync(); await engine.sync(); expect(engine.info).toMatchObject({ status: 'idle', skipped: [], unpushed: 0 });
+    expect((await packs(a.relay.group)).length - before).toBe(2);
   }, 60_000);
 
   it('counts uploads while they run, and what one address sends in a day', async () => {
