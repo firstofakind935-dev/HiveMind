@@ -43,7 +43,7 @@ describe.concurrent('two folders, one repo', () => {
     }
     await a.sync(); await b.sync();
     for (let i = 0; i < 4; i++) for (const f of [A, B]) { expect(has(f, `a${i}.txt`)).toBe(true); expect(has(f, `b${i}.txt`)).toBe(true); }
-  });
+  }, 150_000); // Many Git steps: a slow Windows PC takes over a minute.
 
   it('keeps work while offline and sends it later', async () => {
     const { a, b, A, B, bare } = await pair();
