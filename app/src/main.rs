@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod ai; mod app; mod git; mod keys; mod live; mod lock; mod net; mod policy; mod prompt; mod queen; mod records; mod relay;
 mod scaffold; mod session; mod setup; mod state; mod sync; mod team; mod tools; mod ui; mod util;
-#[cfg(test)] mod tests;
+#[cfg(feature = "bridge")] mod bridge;
 #[cfg(any(windows, target_os = "macos"))] mod window;
 
 use crate::live::DEFAULT_PORT;
@@ -70,6 +70,7 @@ fn parse(args: &[String]) -> R<Args> {
 
 fn run(args: &[String]) -> R<()> {
     if args.first().is_some_and(|a| a == "tools") { return tools::run(&args[1..]) }
+    #[cfg(feature = "bridge")] if args.first().is_some_and(|a| a == "bridge") { return bridge::run() }
     let a = parse(args)?;
     let has = |key: &str| a.values.contains_key(key);
     let need = |key: &str| a.values.get(key).filter(|v| !v.is_empty()).cloned().ok_or_else(|| err(format!("--{key} is needed. Run \"hivemind --help\".")));

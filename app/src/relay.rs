@@ -361,6 +361,7 @@ impl Relay {
 
     /// Sends what is new. false means someone was faster: pull first.
     pub fn push(&self, git: &Git, store: &StateStore, to: &str, head: &str) -> R<bool> {
+        #[cfg(feature = "bridge")] if std::env::var_os("HIVEMIND_TEST_OFFLINE").is_some_and(|v| !v.is_empty()) { return fail("offline") }
         let (seq, tip) = Self::place(store);
         let want = format!("{head}\n{}", tip.as_ref().map(|t| format!("^{t}\n")).unwrap_or_default());
         let pack = git.with(&["pack-objects", "--revs", "--stdout", "--thin", "--delta-base-offset", "-q"], crate::git::Opt { seconds: 600, ..input(want.as_bytes()) })?.stdout;

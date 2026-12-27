@@ -13,7 +13,7 @@ use crate::util::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::MAIN_SEPARATOR;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -80,8 +80,8 @@ impl HiveApp {
         one_line(&format!("{}, {label}", a.label()), 40)
     }
 
-    /// Returns once the folder is ours. The first sync goes on in the background.
-    pub fn start(&self) -> R<()> {
+    /// Returns once the folder is ours. The first sync goes on in the background; the result hangs up when it is done.
+    pub fn start(&self) -> R<mpsc::Receiver<()>> {
         let folder_lock = self.store().lock()?;
         let project = self.engine.project_name()?;
         { let mut i = self.i(); i.lock = Some(folder_lock); i.project = project; }
@@ -94,8 +94,10 @@ impl HiveApp {
         background(move || a.check_ais());
         let a = self.arc();
         a.i().sync_queued = true;
+        let (busy, done) = mpsc::channel();
         background(move || {
             a.sync_and_refresh();
+            drop(busy);
             let ms = |name: &str, normal: u64| Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(normal));
             // Tests lower these.
             let (poll, quiet, pull) = (ms("HIVEMIND_TEST_POLL", 3000), ms("HIVEMIND_TEST_QUIET", 15_000), ms("HIVEMIND_TEST_PULL", 60_000));
@@ -113,7 +115,7 @@ impl HiveApp {
                 if pulled.elapsed() >= pull { pulled = Instant::now(); if a.engine.info().status != Status::Conflict { a.request_sync() } }
             }
         });
-        Ok(())
+        Ok(done)
     }
 
     fn heard(&self, e: LiveEvent) {

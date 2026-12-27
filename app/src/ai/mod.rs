@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-mod claude;
-mod codex;
+pub mod claude;
+pub mod codex;
 mod fake;
 
 #[derive(Clone, Default)]

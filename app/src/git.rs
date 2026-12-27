@@ -30,6 +30,7 @@ impl Git {
     pub fn new(folder: impl Into<PathBuf>, identity: Option<(String, String)>) -> Self { Git { folder: folder.into(), identity, program: Mutex::new(None) } }
 
     pub fn with(&self, args: &[&str], o: Opt) -> R<GitResult> {
+        #[cfg(feature = "bridge")] if std::env::var("HIVEMIND_TEST_GIT_FAILS").is_ok_and(|step| args[0] == step && (step == "commit" || args.contains(&"--") || args.iter().any(|a| a.starts_with("--pathspec")))) { return fail("busy") }
         let program = lock(&self.program).get_or_insert_with(|| find_program("git", Some(&self.folder)).unwrap_or(Program { file: PathBuf::new(), args: vec![] })).clone();
         if program.file.as_os_str().is_empty() { *lock(&self.program) = None; return fail("Git is not installed. Get it from https://git-scm.com and start HiveMind again.") }
         let mut c = program.command();

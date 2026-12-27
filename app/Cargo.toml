@@ -43,3 +43,7 @@ strip = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[features]
+# Lets the tests in ../test drive this engine (test/queen). Never part of a release.
+bridge = []
