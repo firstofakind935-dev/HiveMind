@@ -110,13 +110,14 @@ async function startPage(uiPort, browser, inShell) {
     let quit = () => undefined;
     const updater = shell ? new Updater({ home: hivemindHome(), version: ownVersion(), base: Number(process.env.HIVEMIND_BASE) || 0, repo: process.env.HIVEMIND_UPDATE_REPO }) : undefined;
     const queen = shell ? new Queen(hivemindHome(), JSON.parse(process.env.HIVEMIND_APP ?? '[]')) : undefined;
-    const setup = new Setup({ updater, queen, restart: () => shell?.say({ type: 'restart' }), adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal) => shell.pick(signal) } : {}) });
+    const setup = new Setup({ updater, queen, restart: () => shell?.say({ type: 'restart' }), adapters: adapters(), quit: () => quit(), ...(shell ? { pick: (signal) => shell.pick(signal), browse: (what) => shell.say({ type: 'browse', ...what }) } : {}) });
     const ui = new UiServer(setup);
     quit = quitWith(async () => { rmSync(file, { force: true }); await setup.close(); }, ui);
     const url = await ui.listen(uiPort);
     mkdirSync(hivemindHome(), { recursive: true, mode: 0o700 });
     writeFileSync(file, JSON.stringify({ url }), { mode: 0o600 });
     if (shell) {
+        shell.onBrowser = (now) => setup.browsed(now);
         shell.onQuit(() => quit());
         shell.say({ type: 'url', url, mine: true });
         void updater.check(true);
@@ -133,6 +134,7 @@ class Shell {
     picks = new Map();
     stop = null;
     gone = false;
+    onBrowser = () => undefined;
     constructor() {
         const lines = createInterface({ input: process.stdin });
         lines.on('line', (line) => {
@@ -145,6 +147,8 @@ class Shell {
             }
             if (m?.type === 'quit')
                 this.end();
+            else if (m?.type === 'browser')
+                this.onBrowser(m.now);
             else if (m?.type === 'picked') {
                 this.picks.get(m.id)?.(typeof m.path === 'string' ? m.path : null);
                 this.picks.delete(m.id);

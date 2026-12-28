@@ -9,7 +9,9 @@ import { hideKeys, KeyStore } from './keys.js';
 import { LiveClient } from './live.js';
 import { buildPrompt } from './prompt.js';
 import { FileTools } from './mcp-files.js';
+import { isTemplate } from './scaffold.js';
 import { blockedReason, foldPath, MAX_FILE_BYTES } from './policy.js';
+import { Terminal } from './terminal.js';
 import { MAX_NOTE, NOTES_PER_RUN, showNotes, showTeam, TeamBridge } from './team.js';
 import { errorText, newId, oneLine, plainText } from './util.js';
 const MAX_CONSOLE = 1000;
@@ -53,10 +55,12 @@ export class HiveApp extends EventEmitter {
     stateTimer = null;
     closed = false;
     project = '';
+    terminal;
     constructor(options) {
         super();
         this.options = options;
         this.engine = options.engine;
+        this.terminal = new Terminal(this.engine.folder, () => this.emit('terminal'));
         this.keys = options.keys ?? new KeyStore(this.engine.folder);
         this.ais = options.adapters.map((a) => this.describe(a, { ready: false, message: 'Checking…' }));
         const l = options.live;
@@ -140,6 +144,7 @@ export class HiveApp extends EventEmitter {
             clearInterval(t);
         if (this.stateTimer)
             clearTimeout(this.stateTimer);
+        this.terminal.close();
         this.running?.abort();
         this.reading?.abort();
         await this.runDone;
@@ -409,7 +414,7 @@ export class HiveApp extends EventEmitter {
             const team = this.store.data.notes && this.live?.connected ? { users: this.teammates, notes: this.takeNotes() } : null;
             if (team)
                 bridge = await this.openBridge(runId);
-            const prompt = buildPrompt(onKey ? `Your last run was cut short by a usage limit. Check what is already done, then finish this:\n${text}` : text, lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team);
+            const prompt = buildPrompt(onKey ? `Your last run was cut short by a usage limit. Check what is already done, then finish this:\n${text}` : text, lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team, !fix && isTemplate(this.engine.folder));
             const pick = this.store.data.models[adapter.id];
             const run = (session) => adapter.run({
                 model: pick?.model ?? null, effort: pick?.effort ?? null,
@@ -494,6 +499,11 @@ export class HiveApp extends EventEmitter {
     idle() { if (this.running)
         throw new Error('Wait until your AI is done, or stop it.'); }
     calls = {
+        openTerminal: async ({ cols, rows }) => { if (this.closed)
+            throw new Error('This project is closed.'); return this.terminal.open(cols, rows); },
+        readTerminal: async ({ from }) => this.terminal.read(from),
+        typeTerminal: async ({ text }) => { this.terminal.type(text); return null; },
+        sizeTerminal: async ({ cols, rows }) => { this.terminal.size(cols, rows); return null; },
         prompt: async ({ text, fixConflict }) => { this.startPrompt(String(text ?? ''), fixConflict === true); return null; },
         listFiles: async () => {
             // Skipped files stay out: a page in the viewer can read all of these, and teammates have them anyway.

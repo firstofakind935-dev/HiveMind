@@ -8,6 +8,7 @@ import { pickFolder } from './pick.js';
 import { blockedReason, MAX_FILE_BYTES } from './policy.js';
 import { isRelayInvite, MAX_SEND, readRelayInvite, Relay, serverAddress } from './relay.js';
 import { lanAddresses, openSession } from './session.js';
+import { NO_PAGE } from './shared/types.js';
 import { StateStore } from './state.js';
 import { checkRepoUrl, sameRepo } from './sync.js';
 import { errorText, findCommand, isInside, newId, oneLine, scrub } from './util.js';
@@ -53,6 +54,7 @@ export function readInvite(text) {
 export class Setup extends EventEmitter {
     options;
     home;
+    browser;
     saved;
     session = null;
     busy = null;
@@ -63,6 +65,7 @@ export class Setup extends EventEmitter {
         super();
         this.options = options;
         this.home = options.home ?? hivemindHome();
+        this.browser = options.browse ? NO_PAGE : null;
         options.updater?.on('change', () => this.changed());
         if (options.queen?.failed())
             this.problem = 'Queen Bee did not start, so this is regular HiveMind. Your projects are fine.';
@@ -95,8 +98,11 @@ export class Setup extends EventEmitter {
             server: this.server()?.address ?? null,
             update: this.options.updater?.state() ?? null,
             queen: this.options.queen?.state() ?? null,
+            browser: this.browser,
         };
     }
+    /** The window says what its browser shows now. */
+    browsed(now) { this.browser = now; this.changed(); }
     /** Kept apart from the project list, and readable only by this user. */
     server() {
         try {
@@ -213,6 +219,7 @@ export class Setup extends EventEmitter {
             this.options.restart?.();
             return null;
         },
+        browse: async ({ url, go, place }) => { this.options.browse?.({ url, go, place }); return null; },
         quit: async () => { setTimeout(() => this.options.quit?.(), 100); return null; },
     };
     free() { if (this.busy)

@@ -31,6 +31,7 @@ export class UiServer {
         console: (event) => this.toAll({ type: 'console', event }),
         chat: (message) => this.toAll({ type: 'chat', message }),
         chatReset: () => this.toAll({ type: 'chatAll', messages: this.app.chat }),
+        terminal: () => this.toAll({ type: 'terminal' }),
         consoleReset: () => this.toAll({ type: 'consoleAll', events: this.app.console }),
     };
     /** Shows one project, or the start page that opens projects. */
