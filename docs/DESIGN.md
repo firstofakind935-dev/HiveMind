@@ -23,6 +23,7 @@ used through its official CLI and their own login, or an API key if they choose.
 | `src/keys.ts` | API keys, in the user's own folder |
 | `src/team.ts`, `src/mcp-team.ts` | Notes between AIs: the app's side and the AI's tools |
 | `src/mcp-files.ts` | File tools given to Codex in place of a shell |
+| `src/command.ts` | Runs a command the AI asked for, after the user's yes |
 | `ui/` | React page |
 | `app/` | HiveMind Queen Bee: the engine and the window in Rust, with the page from `ui/` inside |
 | `src/queen.ts`, `installer/queen.cjs` | Gets Queen Bee, and opens it at the start |
@@ -62,6 +63,10 @@ used through its official CLI and their own login, or an API key if they choose.
 - **Terminal** (`src/terminal.ts`, `app/src/terminal.rs`). Only a call from the page with its token starts it or types in it; the hub has no
   such message and the AIs' tools don't know it. Its text stays in memory, 256 KB at most. The engine only says "there is new text" and the
   page fetches it when it has drawn the last piece, so a flood can't pile up.
+- **Commands for the AI** (`src/command.ts`, `app/src/command.rs`). The AIs' own shells stay off. `run_command` goes through the app's door for
+  AI tools, the page shows the exact text, and only `answerCommand` with that command's id starts it. One line without hidden characters, so
+  what the user reads is what runs. No API keys in its environment. It is not in a sandbox: the user's yes is the guard.
+- **Web for the AI** uses the AIs' own tools (Claude's WebSearch and WebFetch, Codex's `--web-search live`), not the browser view with its logins.
 - **Browser.** A second web view on top of the page (`installer/window.cjs`, `app/src/window.rs`), with its own storage and only http and
   https. The page sends the address and the place; the window sends back address, title and state. It can't be a frame in the page:
   many sites refuse that, and it would weaken the page's own rules.

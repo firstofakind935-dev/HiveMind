@@ -53,7 +53,7 @@ impl Drop for TeamBridge { fn drop(&mut self) { let _ = std::fs::remove_file(&se
 pub fn ask_app(file: &Path, action: &str, args: &Value) -> R<String> {
     let door: Value = serde_json::from_slice(&std::fs::read(file)?)?;
     let auth = format!("Bearer {}", door["token"].as_str().unwrap_or(""));
-    let Some(mut a) = net::ask("POST", &format!("http://127.0.0.1:{}/{action}", door["port"]), &[("authorization", &auth)], args.to_string().as_bytes(), 5) else { return fail("HiveMind did not answer.") };
+    let Some(mut a) = net::ask("POST", &format!("http://127.0.0.1:{}/{action}", door["port"]), &[("authorization", &auth)], args.to_string().as_bytes(), if action == "run_command" { 950 } else { 5 }) else { return fail("HiveMind did not answer.") };
     let text = String::from_utf8_lossy(&a.bytes().unwrap_or_default()).into_owned();
     if a.ok() { Ok(text) } else { fail(or(text, "HiveMind said no.")) }
 }

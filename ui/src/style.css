@@ -90,6 +90,8 @@ aside { display: flex; flex-direction: column; min-height: 0; background: var(--
 .panel .diff { max-height: 240px; }
 .panel.news { min-height: 0; flex: none; max-height: 40%; }
 .panel.ask { border: 2px solid var(--honey); }
+.panel.command { flex: none; min-height: 0; max-height: 60dvh; margin: 0 16px 12px; }
+.panel.command pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--well); border-radius: 8px; padding: 8px 10px; font: 13px/1.5 var(--mono); }
 .news li { display: flex; gap: 10px; align-items: center; padding: 3px 0; overflow-wrap: anywhere; }
 .news .row { justify-content: space-between; }
 .clash { display: grid; gap: 8px; justify-items: start; border-top: 1px solid var(--edge); padding-top: 10px; }

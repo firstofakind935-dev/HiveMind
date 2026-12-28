@@ -35,6 +35,10 @@ pub struct Run<'a> {
     pub budget_usd: Option<f64>,
     /// Lets the AI's team tools reach the app. None turns them off.
     pub door: Option<&'a Path>,
+    /// The user lets this AI read the web.
+    pub web: bool,
+    /// The user lets this AI ask to run commands. Each one needs their yes in the app.
+    pub commands: bool,
     pub cancel: &'a Cancel,
     /// kind: text, tool or error
     pub say: &'a (dyn Fn(&str, &str) + Sync),
@@ -70,10 +74,11 @@ fn me() -> String { std::env::current_exe().map(|p| text_of(&p)).unwrap_or_defau
 
 const API_KEYS: [&str; 4] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"];
 
+pub fn no_api_keys(c: &mut Command) { for (k, _) in std::env::vars_os() { if API_KEYS.iter().any(|x| k.eq_ignore_ascii_case(x)) { c.env_remove(k); } } }
 /// Keys lying around in the environment never reach the AI. Only one the user chose for it does.
 fn command(name: &str, args: &[&str], folder: &Path, key: Option<(&str, &str)>) -> Option<Command> {
     let mut c = find_program(name, Some(folder))?.command();
-    for (k, _) in std::env::vars_os() { if API_KEYS.iter().any(|x| k.eq_ignore_ascii_case(x)) { c.env_remove(k); } }
+    no_api_keys(&mut c);
     c.args(args).current_dir(folder).envs(key).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)] std::os::unix::process::CommandExt::process_group(&mut c, 0);
     Some(c)
@@ -151,7 +156,7 @@ fn rpc(name: &str, args: &[&str], folder: &Path, method: &str, params: Value, ca
 }
 
 /// Ends a program and everything it started. `gone` says if it ended by itself meanwhile.
-fn kill_tree(pid: u32, gone: impl Fn() -> bool) {
+pub fn kill_tree(pid: u32, gone: impl Fn() -> bool) {
     #[cfg(windows)] {
         let _ = &gone;
         let root = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());

@@ -29,6 +29,9 @@ export interface LocalState {
   /** Most one run may spend on an API key, where the AI supports a limit. */
   budgetUsd: number | null;
   notes: boolean;
+  /** What my own AI may do besides working on files. Off until I turn it on. */
+  web: boolean;
+  commands: boolean;
   inbox: AiNote[];
   hostCode: string | null;
   joined: { address: string; code: string } | null;
@@ -44,7 +47,7 @@ export class StateStore {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const fresh: LocalState = {
       userId, name, branch, lastSeen: null, lastAiRun: null, trusted: [], conflictFiles: [], waiting: false,
-      sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, inbox: [], hostCode: null, joined: null, relay: null,
+      sessions: {}, ai: null, access: {}, models: {}, usage: {}, spent: {}, counted: {}, autoOverflow: false, budgetUsd: 5, notes: true, web: false, commands: false, inbox: [], hostCode: null, joined: null, relay: null,
     };
     let saved: Partial<LocalState> = {};
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<LocalState>; } catch { /* first run */ }

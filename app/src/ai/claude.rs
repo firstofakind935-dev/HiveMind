@@ -1,6 +1,7 @@
 //! Flags checked against `claude --help` 2.1.357 and a real run:
 //! --restricted      no shell or web fetch, ignores settings files, file tools stay in the folder
 //! --tools           only these tools exist
+//!                   WebSearch and WebFetch join them only when the user turned the web on
 //! --permission-mode acceptEdits, with nobody to answer prompts: anything beyond an edit is denied
 use super::*;
 use crate::policy::private_read_globs;
@@ -11,16 +12,22 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub fn claude_args(r: &Run, session: Option<&str>, switch: bool) -> Vec<String> {
     let mut deny: Vec<_> = private_read_globs().iter().map(|g| format!("Read({g})")).collect();
     deny.extend(["Edit(/CHANGES.md)".into(), "Edit(/.hivemind/**)".into()]);
+    if r.web { deny.extend(["WebFetch(domain:localhost)".into(), "WebFetch(domain:127.0.0.1)".into()]) }
     let mut settings = json!({ "permissions": { "deny": deny } });
     let mut extra: Vec<String> = vec![];
+    let mut allowed = vec![];
     if let Some(door) = r.door {
         // After each tool call, hand over notes that teammates' AIs sent meanwhile. Runs without a shell.
         settings["hooks"] = json!({ "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": me(), "args": ["tools", "team", door, "--hook"], "timeout": 10 }] }] });
-        extra.extend(["--mcp-config".into(), json!({ "mcpServers": { "hivemind_team": { "command": me(), "args": ["tools", "team", door] } } }).to_string(),
-            "--allowedTools".into(), "mcp__hivemind_team__see_team,mcp__hivemind_team__send_note".into()]);
+        let mut args = vec!["tools".into(), "team".into(), text_of(door)];
+        allowed.extend(["mcp__hivemind_team__see_team", "mcp__hivemind_team__send_note"]);
+        if r.commands { args.push("--commands".into()); allowed.push("mcp__hivemind_team__run_command") }
+        extra.extend(["--mcp-config".into(), json!({ "mcpServers": { "hivemind_team": { "command": me(), "args": args } } }).to_string()]);
     }
+    if r.web { allowed.extend(["WebSearch", "WebFetch"]) }
+    if !allowed.is_empty() { extra.extend(["--allowedTools".into(), allowed.join(",")]) }
     let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose", "--restricted", "--strict-mcp-config", "--no-chrome",
-        "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--tools", "Read,Edit,Write,Glob,Grep", "--settings"].map(String::from).into();
+        "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--tools", if r.web { "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch" } else { "Read,Edit,Write,Glob,Grep" }, "--settings"].map(String::from).into();
     args.push(settings.to_string());
     args.extend(extra);
     let mut add = |flag: &str, value: Option<String>| if let Some(v) = value { args.extend([flag.to_string(), v]) };
@@ -52,6 +59,7 @@ pub fn read_limits(o: &Value) -> Vec<AiLimit> {
 }
 
 pub fn describe_tool(folder: &Path, name: &str, input: &Value) -> String {
+    if let Some(online) = ["url", "query"].iter().find_map(|k| input[*k].as_str()) { return one_line(&format!("{name} {online}"), 300) }
     let target = ["file_path", "path", "pattern"].iter().find_map(|k| input[*k].as_str()).unwrap_or("");
     let shown = if !target.is_empty() && is_inside(folder, Path::new(target)) { crate::records::or(slashed(&Path::new(target).components().skip(folder.components().count()).collect::<std::path::PathBuf>()), ".") } else { target.into() };
     one_line(&format!("{} {shown}", name.replacen("mcp__hivemind_team__", "", 1)), 300)
@@ -84,7 +92,7 @@ impl Adapter for Claude {
     /// Claude Code only reports limits along with an answer, so this asks its smallest model for one word.
     fn usage(&self, folder: &Path, cancel: &Cancel) -> R<Vec<AiLimit>> {
         let (mut limits, mut error) = (vec![], String::new());
-        let r = Run { folder, prompt: "", session: None, model: None, effort: None, api_key: None, budget_usd: None, door: None, cancel, say: &|_, _| {} };
+        let r = Run { folder, prompt: "", session: None, model: None, effort: None, api_key: None, budget_usd: None, door: None, web: false, commands: false, cancel, say: &|_, _| {} };
         let done = stream("claude", &["-p", "--output-format", "stream-json", "--verbose", "--restricted", "--strict-mcp-config", "--no-chrome",
             "--tools", "", "--no-session-persistence", "--model", "haiku", "--effort", "low", "--system-prompt", "Reply with the word ok."], &r, "ok", None, |o| {
             if o["type"] == "rate_limit_event" { let l = read_limits(&o["rate_limit_info"]); if !l.is_empty() { limits = l } }
@@ -136,7 +144,7 @@ mod tests {
     #[test]
     fn arguments_and_limits() {
         let (cancel, folder) = (Cancel::default(), Path::new("/p"));
-        let mut r = Run { folder, prompt: "", session: None, model: Some("opus".into()), effort: None, api_key: None, budget_usd: Some(5.0), door: None, cancel: &cancel, say: &|_, _| {} };
+        let mut r = Run { folder, prompt: "", session: None, model: Some("opus".into()), effort: None, api_key: None, budget_usd: Some(5.0), door: None, web: false, commands: false, cancel: &cancel, say: &|_, _| {} };
         let a = claude_args(&r, None, true).join(" ");
         assert!(a.contains("--restricted") && a.contains("--tools Read,Edit,Write,Glob,Grep") && a.contains("--model opus") && a.contains("Read(**/.env*)"));
         assert!(!a.contains("--max-budget-usd") && !a.contains("hooks") && !a.contains("--allow-account-switch") && !a.contains("dangerously"));

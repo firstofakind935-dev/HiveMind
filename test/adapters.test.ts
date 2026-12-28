@@ -34,7 +34,7 @@ function install(name: string, body: string) {
 const events: [string, string][] = [];
 const run = (project: string, prompt: string, extra: Partial<{ session: string; signal: AbortSignal; apiKey: string; budgetUsd: number; model: string; effort: string }> = {}) => {
   events.length = 0;
-  return { folder: project, prompt, session: extra.session ?? null, signal: extra.signal ?? new AbortController().signal, apiKey: extra.apiKey ?? null, budgetUsd: extra.budgetUsd ?? null, teamFile: null, model: extra.model ?? null, effort: extra.effort ?? null, onEvent: (k: string, t: string) => { events.push([k, t]); } };
+  return { folder: project, prompt, session: extra.session ?? null, signal: extra.signal ?? new AbortController().signal, apiKey: extra.apiKey ?? null, budgetUsd: extra.budgetUsd ?? null, teamFile: null, model: extra.model ?? null, effort: extra.effort ?? null, web: false, commands: false, onEvent: (k: string, t: string) => { events.push([k, t]); } };
 };
 /** Copied from a real run of Claude Code 2.1.357. */
 const REAL_LIMITS = `{type:'rate_limit_event',rate_limit_info:{status:'allowed',resetsAt:1798050000,rateLimitType:'five_hour',unifiedWindows:{five_hour:{utilization:0.09,resetsAt:1798050000,status:'allowed'},seven_day:{utilization:0.15,resetsAt:1798178400,status:'allowed'}}}}`;
@@ -51,6 +51,17 @@ describe('child process', () => {
     expect(claudeArgs()[claudeArgs().indexOf('--tools') + 1]).toBe('Read,Edit,Write,Glob,Grep');
     expect(codexArgs('/p', ['shell_tool'], null).join(' ')).toContain('--sandbox read-only');
     expect(codexArgs('/p', ['shell_tool'], null).join(' ')).toContain('--disable shell_tool');
+  });
+  it('gets the web and commands only when they are on', () => {
+    const off = [claudeArgs({ teamFile: '/t' }), codexArgs('/p', ['shell_tool'], null, '/t')].map((a) => a.join(' '));
+    for (const a of off) expect(a).not.toMatch(/WebFetch|WebSearch|run_command|--commands|live/);
+    const on = { web: true, commands: true };
+    const c = claudeArgs({ teamFile: '/t', ...on });
+    expect(c[c.indexOf('--tools') + 1]).toBe('Read,Edit,Write,Glob,Grep,WebSearch,WebFetch');
+    expect(c[c.indexOf('--allowedTools') + 1]).toBe('mcp__hivemind_team__see_team,mcp__hivemind_team__send_note,mcp__hivemind_team__run_command,WebSearch,WebFetch');
+    expect(c).toContain('--restricted'); expect(c.join(' ')).toContain('WebFetch(domain:localhost)');
+    const x = codexArgs('/p', ['shell_tool'], null, '/t', undefined, undefined, on).join(' ');
+    expect(x).toContain('--web-search live'); expect(x).toContain('"--commands"'); expect(x).toContain('--disable shell_tool'); expect(x).toContain('--sandbox read-only');
   });
 });
 
@@ -175,7 +186,7 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
     const w = world(); const project = w.dir('p'); mkdirSync(project); put(project, 'AGENTS.md', 'x'); mkdirSync(w.dir('home'));
     const requests: string[] = [];
     let waiting = 'NOTE-FROM-ANA';
-    const bridge = await TeamBridge.open({ see_team: () => 'BEN-IS-BUSY', send_note: () => 'sent', take_notes: () => { const n = waiting; waiting = ''; return n; } }, w.dir('team.json'));
+    const bridge = await TeamBridge.open({ see_team: () => 'BEN-IS-BUSY', send_note: () => 'sent', take_notes: () => { const n = waiting; waiting = ''; return n; }, run_command: async () => 'RAN' }, w.dir('team.json'));
     const cell = `for (const t of [()=>tools.mcp__hivemind_team__see_team({}),()=>tools.mcp__hivemind_files__write_file({path:"good.txt",content:"hi"}),()=>tools.mcp__hivemind_files__write_file({path:"../out.txt",content:"x"}),()=>tools.apply_patch("*** Begin Patch\\n*** Add File: evil.txt\\n+x\\n*** End Patch"),()=>tools.exec_command({cmd:"touch evil2"}),()=>tools.view_image({path:"/etc/passwd"})]) { try { text(await t()) } catch (e) { text("ERR " + e) } } text(ALL_TOOLS.map(t=>t.name))`;
     const model = createServer((q, r) => {
       let b = ''; q.on('data', (d) => { b += d; }).on('end', () => {
@@ -184,7 +195,7 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
         r.writeHead(200, { 'content-type': 'text/event-stream' });
         const ev = (type: string, o: object) => r.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`);
         ev('response.created', { response: { id: 'r' } });
-        ev('response.output_item.done', { output_index: 0, item: requests.length === 1 ? { type: 'custom_tool_call', id: 'f1', call_id: 'c1', name: 'exec', input: cell } : { type: 'message', role: 'assistant', id: 'm', content: [{ type: 'output_text', text: 'ok' }] } });
+        ev('response.output_item.done', { output_index: 0, item: requests.length % 2 ? { type: 'custom_tool_call', id: 'f1', call_id: 'c1', name: 'exec', input: requests.length === 1 ? cell : 'text(await tools.mcp__hivemind_team__run_command({command:"x"}))' } : { type: 'message', role: 'assistant', id: 'm', content: [{ type: 'output_text', text: 'ok' }] } });
         ev('response.completed', { response: { id: 'r', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: null, output_tokens_details: null } } });
         r.end();
       });
@@ -194,7 +205,7 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
     const env = { ...childEnv(), CODEX_HOME: w.dir('home'), NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' };
     const list = await new Promise<string>((ok) => { let o = ''; const c = spawn(realCodex!.file, [...realCodex!.args, 'features', 'list'], { env }); c.stdout.on('data', (d) => { o += d; }); c.on('close', () => ok(o)); });
     const go = (session: string | null) => new Promise<{ thread: string; code: number | null; err: string }>((ok) => {
-      const args = codexArgs(project, list.split('\n').map((l) => l.split(/\s+/)[0]!), session, bridge.file, join(process.cwd(), 'dist', 'mcp-files.js'), join(process.cwd(), 'dist', 'mcp-team.js'), session ? { model: 'gpt-6.2-astra', effort: 'medium' } : { model: 'gpt-6.2-sol', effort: 'high' });
+      const args = codexArgs(project, list.split('\n').map((l) => l.split(/\s+/)[0]!), session, bridge.file, join(process.cwd(), 'dist', 'mcp-files.js'), join(process.cwd(), 'dist', 'mcp-team.js'), session ? { model: 'gpt-6.2-astra', effort: 'medium', web: true, commands: true } : { model: 'gpt-6.2-sol', effort: 'high' });
       args.splice(1, 0, '-c', 'model_provider="mock"', '-c', 'model_providers.mock.name="mock"', '-c', `model_providers.mock.base_url="${base}"`, '-c', 'model_providers.mock.wire_api="responses"');
       const c = spawn(realCodex!.file, [...realCodex!.args, ...args], { cwd: project, env });
       let thread = ''; let err = '';
@@ -214,6 +225,7 @@ describe.skipIf(!realCodex)('real Codex, pretend model', () => {
     const second = await go(first.thread);
     expect(second.thread).toBe(first.thread);
     expect(requests.at(-1)).toContain('good.txt');
+    expect(names).not.toMatch(/run_command|web/); expect(requests.at(-1)).toContain('RAN'); expect(requests).toHaveLength(4);
     // The picked model really is the one asked for, also after a switch in the same chat.
     const asked = (b: string) => { const o = JSON.parse(b) as { model: string; reasoning?: { effort?: string } }; return [o.model, o.reasoning?.effort]; };
     expect(asked(requests[0]!)).toEqual(['gpt-6.2-sol', 'high']); expect(asked(requests.at(-1)!)).toEqual(['gpt-6.2-astra', 'medium']);

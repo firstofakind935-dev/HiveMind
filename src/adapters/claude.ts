@@ -10,27 +10,31 @@ import type { AiAdapter } from './types.js';
  * Flags checked against `claude --help` 2.1.357 and a real run:
  * --restricted      no shell or web fetch, ignores settings files, file tools stay in the folder
  * --tools           only these tools exist
+ *                   WebSearch and WebFetch join them only when the user turned the web on
  * --permission-mode acceptEdits, with nobody to answer prompts: anything beyond an edit is denied
  */
 const TEAM = fileURLToPath(new URL('../mcp-team.js', import.meta.url));
 let canSwitch = false;
 
-interface ClaudeOptions { session?: string | null; teamFile?: string | null; budgetUsd?: number | null; switchAccount?: boolean; model?: string | null; effort?: string | null; team?: string }
-export const claudeArgs = ({ session, teamFile, budgetUsd, switchAccount, model, effort, team = TEAM }: ClaudeOptions = {}): string[] => [
-  '-p', '--output-format', 'stream-json', '--verbose',
-  '--restricted', '--strict-mcp-config', '--no-chrome',
-  '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
-  '--tools', 'Read,Edit,Write,Glob,Grep',
-  '--settings', JSON.stringify({ permissions: { deny: [...PRIVATE_READ_GLOBS.map((g) => `Read(${g})`), 'Edit(/CHANGES.md)', 'Edit(/.hivemind/**)'] },
-    // After each tool call, hand over notes that teammates' AIs sent meanwhile. Runs without a shell.
-    ...(teamFile ? { hooks: { PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: process.execPath, args: [team, teamFile, '--hook'], timeout: 10 }] }] } } : {}) }),
-  ...(teamFile ? ['--mcp-config', JSON.stringify({ mcpServers: { hivemind_team: { command: process.execPath, args: [team, teamFile] } } }),
-    '--allowedTools', 'mcp__hivemind_team__see_team,mcp__hivemind_team__send_note'] : []),
-  ...(model ? ['--model', model] : []),
-  ...(effort ? ['--effort', effort] : []),
-  ...(budgetUsd ? ['--max-budget-usd', String(budgetUsd)] : []),
-  ...(session ? ['--resume', session, ...(switchAccount ? ['--allow-account-switch'] : [])] : []),
-];
+interface ClaudeOptions { session?: string | null; teamFile?: string | null; budgetUsd?: number | null; switchAccount?: boolean; model?: string | null; effort?: string | null; web?: boolean; commands?: boolean; team?: string }
+export const claudeArgs = ({ session, teamFile, budgetUsd, switchAccount, model, effort, web, commands, team = TEAM }: ClaudeOptions = {}): string[] => {
+  const allowed = [...(teamFile ? ['see_team', 'send_note', ...(commands ? ['run_command'] : [])].map((t) => `mcp__hivemind_team__${t}`) : []), ...(web ? ['WebSearch', 'WebFetch'] : [])];
+  return [
+    '-p', '--output-format', 'stream-json', '--verbose',
+    '--restricted', '--strict-mcp-config', '--no-chrome',
+    '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
+    '--tools', `Read,Edit,Write,Glob,Grep${web ? ',WebSearch,WebFetch' : ''}`,
+    '--settings', JSON.stringify({ permissions: { deny: [...PRIVATE_READ_GLOBS.map((g) => `Read(${g})`), 'Edit(/CHANGES.md)', 'Edit(/.hivemind/**)', ...(web ? ['WebFetch(domain:localhost)', 'WebFetch(domain:127.0.0.1)'] : [])] },
+      // After each tool call, hand over notes that teammates' AIs sent meanwhile. Runs without a shell.
+      ...(teamFile ? { hooks: { PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: process.execPath, args: [team, teamFile, '--hook'], timeout: 10 }] }] } } : {}) }),
+    ...(teamFile ? ['--mcp-config', JSON.stringify({ mcpServers: { hivemind_team: { command: process.execPath, args: [team, teamFile, ...(commands ? ['--commands'] : [])] } } })] : []),
+    ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
+    ...(model ? ['--model', model] : []),
+    ...(effort ? ['--effort', effort] : []),
+    ...(budgetUsd ? ['--max-budget-usd', String(budgetUsd)] : []),
+    ...(session ? ['--resume', session, ...(switchAccount ? ['--allow-account-switch'] : [])] : []),
+  ];
+};
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 /** Claude Code always points the bare names at the newest model. Full names stay on one version. It has no command that lists them. */
@@ -93,10 +97,10 @@ export const claude: AiAdapter = {
     return limits;
   },
 
-  async run({ folder, prompt, session, signal, onEvent, apiKey, budgetUsd, teamFile, model, effort }) {
+  async run({ folder, prompt, session, signal, onEvent, apiKey, budgetUsd, teamFile, model, effort, web, commands }) {
     let summary = ''; let error: string | null = null; let ok = false; let limitHit = false; let totalUsd: number | undefined; let limits: AiLimit[] | undefined;
     let id = session && UUID.test(session) ? session : null;
-    const done = await stream('claude', claudeArgs({ session: id, teamFile, budgetUsd: apiKey ? budgetUsd : null, switchAccount: canSwitch, model, effort }), folder, prompt, signal, (o) => {
+    const done = await stream('claude', claudeArgs({ session: id, teamFile, budgetUsd: apiKey ? budgetUsd : null, switchAccount: canSwitch, model, effort, web, commands }), folder, prompt, signal, (o) => {
       if (o.type === 'system' && o.subtype === 'init' && typeof o.session_id === 'string') id = o.session_id;
       else if (o.type === 'rate_limit_event') {
         limitHit = (o.rate_limit_info as { status?: unknown } | undefined)?.status === 'rejected';
@@ -123,6 +127,8 @@ export const claude: AiAdapter = {
 };
 
 export function describeTool(folder: string, name: string, input: Record<string, unknown> = {}): string {
+  const online = [input.url, input.query].find((v): v is string => typeof v === 'string');
+  if (online !== undefined) return oneLine(`${name} ${online}`, 300);
   const target = [input.file_path, input.path, input.pattern].find((v): v is string => typeof v === 'string') ?? '';
   const shown = target && isInside(folder, target) ? relative(folder, target).replace(/\\/g, '/') || '.' : target;
   return oneLine(`${name.replace('mcp__hivemind_team__', '')} ${shown}`, 300);

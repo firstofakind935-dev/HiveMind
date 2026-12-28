@@ -57,6 +57,9 @@ pub struct LocalState {
     /// Most one run may spend on an API key, where the AI supports a limit.
     pub budget_usd: Option<f64>,
     pub notes: bool,
+    /// What my own AI may do besides working on files. Off until I turn it on.
+    pub web: bool,
+    pub commands: bool,
     pub inbox: Vec<AiNote>,
     pub host_code: Option<String>,
     pub joined: Option<Joined>,
@@ -66,7 +69,7 @@ impl Default for LocalState {
     fn default() -> Self {
         LocalState { user_id: String::new(), name: String::new(), branch: String::new(), last_seen: None, last_ai_run: None, trusted: vec![], conflict_files: vec![], waiting: false,
             sessions: BTreeMap::new(), ai: None, access: BTreeMap::new(), models: BTreeMap::new(), usage: BTreeMap::new(), spent: BTreeMap::new(), counted: BTreeMap::new(),
-            auto_overflow: false, budget_usd: Some(5.0), notes: true, inbox: vec![], host_code: None, joined: None, relay: None }
+            auto_overflow: false, budget_usd: Some(5.0), notes: true, web: false, commands: false, inbox: vec![], host_code: None, joined: None, relay: None }
     }
 }
 

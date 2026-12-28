@@ -1,5 +1,5 @@
 //! A pretend AI for tests and for trying the app. It obeys lines in the user's request:
-//!   write <file> <text>   delete <file>   wait <ms>   fail   limit   note <text>   team
+//!   write <file> <text>   delete <file>   wait <ms>   fail   limit   note <text>   team   run <command>
 //! "limit" acts like an account that ran out, unless an API key pays.
 use super::*;
 use crate::team::ask_app;
@@ -27,6 +27,7 @@ impl Adapter for Fake {
                 "limit" if r.api_key.is_none() => return bad("You've hit your limit", true),
                 "note" => if let Some(d) = r.door { (r.say)("text", &ask_app(d, "send_note", &json!({ "text": rest }))?) },
                 "team" => if let Some(d) = r.door { (r.say)("text", &ask_app(d, "see_team", &json!({}))?) },
+                "run" => if let Some(d) = r.door { (r.say)("text", &ask_app(d, "run_command", &json!({ "command": rest })).unwrap_or_else(|e| e.to_string())) },
                 "wait" => for _ in 0..rest.parse::<u64>().unwrap_or(0) / 10 { if r.cancel.stopped() { break } std::thread::sleep(Duration::from_millis(10)) },
                 "write" | "delete" => {
                     let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));

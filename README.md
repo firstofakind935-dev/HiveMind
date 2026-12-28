@@ -137,6 +137,15 @@ Both are only for you. Your AI and your teammates can't see or use them.
 
 "Log in with ..." buttons that open a small extra window may not work. A command you run in the terminal can do everything you can, so look at code from others before you run it.
 
+## Web and commands for your AI
+
+Both are off. Turn them on under **Settings**, for your own AI in this project. They count from its next prompt.
+
+- **Search and read websites.** Your AI looks things up by itself. It doesn't use the **Browser** screen or its logins.
+- **Run commands.** Your AI can run tests or a build. HiveMind shows you each command, and nothing runs until you click **Run it once**. No answer in 10 minutes counts as no. A command stops after 5 minutes. HiveMind shows the output only to you and your AI, but your AI's answer may repeat it. Not while your AI fixes a conflict.
+
+A command can do everything you can, also outside the project. A bad website, file or note can trick an AI into asking for a harmful one, so say no to anything you don't understand. An AI on the web could also send out what it reads in the project.
+
 ## Model, effort and usage
 
 Next to your prompt box you can pick the **model** and the **effort** for each AI. For Claude, **Opus (newest)** moves to new versions by itself, and **Opus 5.5** stays on that version. They count from your next prompt, in the same chat. Teammates see which model you picked. If your plan lacks a model, the AI says so and you pick another.
@@ -165,7 +174,7 @@ On an API key you see what HiveMind used in this project: dollars for Claude, to
 - **Do not expose the live server in the app (`hivemind host`) to the internet.** The [Railway server](server/README.md) is the one made for that. Use your LAN or [Tailscale](https://tailscale.com). It is not encrypted by itself; Tailscale adds that.
 - Everyone in the project can read all prompts and AI answers, live and in the repo. Don't type secrets.
 - Never synced, in or out: `.claude/`, `.codex/`, `.agents/`, `.mcp.json`, any `.env` file, keys, `.npmrc`, `node_modules`, links, inner Git repos, files over 50 MB. If the repo already holds one of these (also `.env.example`), HiveMind refuses it until someone removes it.
-- Your AI has no shell and can only touch the project folder. It can't run tests or install packages; you do that, for example in the **Terminal**.
+- Your AI has no shell and can only touch the project folder, unless you turn on commands and say yes to one.
 - A note from a teammate's AI is outside text that reaches your AI. It is marked as information, but a bad teammate could try to trick your AI with it. Turn notes off if that worries you.
 - HiveMind checks file names, not what is inside. Only work with people you trust, and look at the diff before you run code they or their AI wrote.
 

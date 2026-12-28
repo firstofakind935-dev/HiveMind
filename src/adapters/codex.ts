@@ -22,26 +22,28 @@ const NO_EFFORT = ['ultra', 'persistent'];
  * Flags checked against `codex exec --help` 0.180.0. With the shell off, Codex reads and edits
  * through HiveMind's file tools. Its own patch tool stays blocked by the read-only sandbox.
  */
-export function codexArgs(folder: string, features: string[], session: string | null, teamFile: string | null = null, fileTools = FILE_TOOLS, team = TEAM, pick: { model?: string | null; effort?: string | null } = {}): string[] {
+export function codexArgs(folder: string, features: string[], session: string | null, teamFile: string | null = null, fileTools = FILE_TOOLS, team = TEAM, pick: { model?: string | null; effort?: string | null; web?: boolean; commands?: boolean } = {}): string[] {
   const toml = (s: string): string => JSON.stringify(s); // JSON strings are valid TOML strings
   const server = (name: string, args: string[]): string[] => [
     `command=${toml(process.execPath)}`, `args=[${args.map(toml).join(', ')}]`, 'required=true', 'default_tools_approval_mode="approve"',
   ].flatMap((line) => ['-c', `mcp_servers.${name}.${line}`]);
   return [
-    'exec', '--json', '--sandbox', 'read-only', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--web-search', 'disabled',
+    'exec', '--json', '--sandbox', 'read-only', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--web-search', pick.web ? 'live' : 'disabled',
     ...OFF.filter((f) => features.includes(f)).flatMap((f) => ['--disable', f]),
     '-c', 'approval_policy="never"',
     ...(pick.model ? ['--model', pick.model] : []),
     ...(pick.effort ? (hasEffortFlag ? ['--effort', pick.effort] : ['-c', `model_reasoning_effort=${toml(pick.effort)}`]) : []),
     ...server('hivemind_files', [fileTools, folder, ...(teamFile ? [teamFile] : [])]),
-    ...(teamFile ? server('hivemind_team', [team, teamFile]) : []),
+    ...(teamFile ? server('hivemind_team', [team, teamFile, ...(pick.commands ? ['--commands'] : [])]) : []),
+    // Codex gives up on a tool after a minute, but a user may need longer to say yes.
+    ...(teamFile && pick.commands ? ['-c', 'mcp_servers.hivemind_team.tool_timeout_sec=960'] : []),
     ...(session ? ['resume', session] : []),
     '-',
   ];
 }
 
 const HOW = `Work on this project with the hivemind_files tools: list_files, read_file, search_files, write_file, edit_file, delete_file.
-They are the only way to read or change files here. There is no shell, and apply_patch is blocked.
+They are the only way to read or change files here. There is no built-in shell, and apply_patch is blocked.
 
 `;
 
@@ -101,12 +103,12 @@ export const codex: AiAdapter = {
   usageIsFree: true,
   usage: async (folder, signal) => readLimits((await rpc('codex', ['app-server'], folder, [{ method: 'account/rateLimits/read' }], signal))[0]),
 
-  async run({ folder, prompt, session, signal, onEvent, apiKey, teamFile, model, effort }) {
+  async run({ folder, prompt, session, signal, onEvent, apiKey, teamFile, model, effort, web, commands }) {
     const known = await features(folder);
     if (!known.includes('shell_tool')) return { ok: false, summary: '', session, error: 'This Codex version can\'t run with its shell off.' };
     let summary = ''; let error: string | null = null; let finished = false; let totalTokens: number | undefined;
     let id = session && /^[0-9a-f-]{36}$/i.test(session) ? session : null;
-    const done = await stream('codex', codexArgs(folder, known, id, teamFile, FILE_TOOLS, TEAM, { model, effort }), folder, HOW + prompt, signal, (o) => {
+    const done = await stream('codex', codexArgs(folder, known, id, teamFile, FILE_TOOLS, TEAM, { model, effort, web, commands }), folder, HOW + prompt, signal, (o) => {
       if (o.type === 'thread.started' && typeof o.thread_id === 'string') id = o.thread_id;
       else if (o.type === 'item.completed') {
         const item = (o.item ?? {}) as Record<string, unknown>;
@@ -114,7 +116,8 @@ export const codex: AiAdapter = {
         else if (item.type === 'mcp_tool_call') {
           const args = (item.arguments ?? {}) as Record<string, unknown>;
           onEvent('tool', oneLine(`${String(item.tool)} ${String(args.path ?? args.text ?? '')}`, 300));
-        } else if (item.type === 'error' && typeof item.message === 'string' && item.severity !== 'warning') onEvent('error', item.message);
+        } else if (item.type === 'web_search') onEvent('tool', oneLine(`web_search ${String(item.query ?? '')}`, 300));
+        else if (item.type === 'error' && typeof item.message === 'string' && item.severity !== 'warning') onEvent('error', item.message);
       } else if (o.type === 'turn.completed') {
         finished = true;
         const u = o.usage as { input_tokens?: unknown; output_tokens?: unknown } | undefined;

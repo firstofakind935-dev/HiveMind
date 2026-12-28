@@ -6,6 +6,7 @@ import { join, sep } from 'node:path';
 import type { AiAdapter, AiResult } from './adapters/types.js';
 import type { Access, AiId, AiInfo, AiLimit, AiModel, AiNote, AppState, ChatMessage, ChangeRecord, ConflictFile, ConsoleEvent, ConsoleKind, KeySpend, UiCalls } from './shared/types.js';
 import { sharedEfforts } from './shared/types.js';
+import { ASK_MS, readCommand, runCommand } from './command.js';
 import { MAX_CHAT } from './hub.js';
 import { hideKeys, KeyStore } from './keys.js';
 import { LiveClient } from './live.js';
@@ -51,6 +52,7 @@ export class HiveApp extends EventEmitter {
   private task = '';
   private touched: string[] = [];
   private notesSent = 0;
+  private asking: { id: string; command: string; answer: (allow: boolean) => void } | null = null;
   private offer: { ai: AiId; text: string; fix: boolean; message: string } | null = null;
   private readonly engine: SyncEngine;
   private readonly live: LiveClient | RelayLive | null;
@@ -203,12 +205,15 @@ export class HiveApp extends EventEmitter {
 
   // ---- console --------------------------------------------------------------
 
-  private say(runId: string, kind: ConsoleKind, text: string): void {
+  /** For this PC only: a command's output can hold private things. */
+  private sayHere(runId: string, text: string): void { this.say(runId, 'status', text, false); }
+
+  private say(runId: string, kind: ConsoleKind, text: string, share = true): void {
     const clean = hideKeys(plainText(text, 200_000)).split(this.engine.folder + sep).join('').split(this.engine.folder).join('.');
     for (let i = 0; i < clean.length || i === 0; i += 30_000) {
       const event: ConsoleEvent = { id: newId(8), runId, time: new Date().toISOString(), user: this.me.name, userId: this.me.userId, ai: this.aiName, kind, text: clean.slice(i, i + 30_000) };
       this.remember(event);
-      this.live?.console(event);
+      if (share) this.live?.console(event);
     }
   }
 
@@ -317,7 +322,7 @@ export class HiveApp extends EventEmitter {
   }
 
   /** The only things my running AI can ask of the app. */
-  private openBridge(runId: string): Promise<TeamBridge> {
+  private openBridge(runId: string, signal: AbortSignal): Promise<TeamBridge> {
     return TeamBridge.open({
       see_team: () => showTeam(this.teammates),
       take_notes: () => {
@@ -338,7 +343,27 @@ export class HiveApp extends EventEmitter {
         this.say(runId, 'note', `To ${targets.map((t) => t.name).join(', ')}: ${note}`);
         return `Sent to ${targets.map((t) => t.name).join(', ')}. AIs that are working see it soon; idle ones see it at their next prompt.`;
       },
+      run_command: ({ command }) => this.askCommand(runId, command, signal),
     }, join(this.store.dir, 'team.json'));
+  }
+
+  /** Runs a command only after the user of this PC clicks Allow. */
+  private async askCommand(runId: string, value: unknown, signal: AbortSignal): Promise<string> {
+    if (!this.store.data.commands || signal.aborted) throw new Error('The user does not allow commands.');
+    const command = readCommand(value);
+    if (this.asking) throw new Error('Another command is still waiting for the user.');
+    const allow = await new Promise<boolean>((done) => {
+      const answer = (yes: boolean): void => { clearTimeout(timer); signal.removeEventListener('abort', no); this.asking = null; this.changed(); done(yes); };
+      const no = (): void => answer(false);
+      const timer = setTimeout(no, ASK_MS);
+      signal.addEventListener('abort', no, { once: true });
+      this.asking = { id: newId(8), command, answer };
+      this.changed();
+    });
+    if (!allow) { this.sayHere(runId, `Not run: ${command}`); throw new Error('The user did not allow this command.'); }
+    const result = await runCommand(command, this.engine.folder, signal);
+    this.sayHere(runId, `Ran: ${command}\n${result}`);
+    return result;
   }
 
   // ---- one run --------------------------------------------------------------
@@ -373,13 +398,14 @@ export class HiveApp extends EventEmitter {
       if ((access === 'key' || onKey) && !apiKey) { this.say(runId, 'error', 'Add your API key in Settings.'); return; }
       if (apiKey) this.say(runId, 'status', 'This run is paid by an API key.');
       const team = this.store.data.notes && this.live?.connected ? { users: this.teammates, notes: this.takeNotes() } : null;
-      if (team) bridge = await this.openBridge(runId);
+      const can = { web: this.store.data.web, commands: this.store.data.commands && !fix };
+      if (team || can.commands) bridge = await this.openBridge(runId, signal);
       const prompt = buildPrompt(onKey ? `Your last run was cut short by a usage limit. Check what is already done, then finish this:\n${text}` : text,
-        lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team, !fix && isTemplate(this.engine.folder));
+        lastAiRun ? since : since.slice(0, 10), fix ? this.conflict : null, team, !fix && isTemplate(this.engine.folder), can);
       const pick = this.store.data.models[adapter.id];
       const run = (session: string | null): Promise<AiResult> => adapter.run({
         model: pick?.model ?? null, effort: pick?.effort ?? null,
-        folder: this.engine.folder, prompt, session, signal, apiKey, budgetUsd: this.store.data.budgetUsd, teamFile: bridge?.file ?? null,
+        folder: this.engine.folder, prompt, session, signal, apiKey, budgetUsd: this.store.data.budgetUsd, teamFile: bridge?.file ?? null, ...can,
         onEvent: (kind, t) => {
           this.say(runId, kind, t);
           const file = kind === 'tool' ? WRITES.exec(t)?.[1] : undefined;
@@ -417,6 +443,7 @@ export class HiveApp extends EventEmitter {
     } catch (e) {
       this.say(runId, 'error', errorText(e));
     } finally {
+      this.asking?.answer(false);
       await (bridge as TeamBridge | null)?.close();
       this.running = null;
       this.payWithKey = false;
@@ -525,14 +552,22 @@ export class HiveApp extends EventEmitter {
       await this.checkAi(a);
       return null;
     },
-    setSettings: async ({ autoOverflow, budgetUsd, notes }) => {
+    setSettings: async ({ autoOverflow, budgetUsd, notes, web, commands }) => {
       if (budgetUsd !== undefined && budgetUsd !== null && !(typeof budgetUsd === 'number' && budgetUsd >= 0.01 && budgetUsd <= 10_000)) throw new Error('Pick a limit between $0.01 and $10,000.');
       this.store.update({
         ...(autoOverflow === undefined ? {} : { autoOverflow: autoOverflow === true }),
         ...(budgetUsd === undefined ? {} : { budgetUsd }),
         ...(notes === undefined ? {} : { notes: notes === true, ...(notes ? {} : { inbox: [] }) }),
+        ...(web === undefined ? {} : { web: web === true }),
+        ...(commands === undefined ? {} : { commands: commands === true }),
       });
+      if (commands === false) this.asking?.answer(false);
       this.changed();
+      return null;
+    },
+    answerCommand: async ({ id, allow }) => {
+      if (!this.asking || this.asking.id !== id) throw new Error('That command is not waiting any more.');
+      this.asking.answer(allow === true);
       return null;
     },
     overflow: async ({ accept, always }) => {
@@ -630,7 +665,8 @@ export class HiveApp extends EventEmitter {
       group: this.relay && { owner: this.relay.isOwner, members: this.relay.members() },
       users: this.live?.users ?? [],
       overflow: this.offer && { ai: this.adapter.label, message: this.offer.message },
-      settings: { autoOverflow: this.store.data.autoOverflow, budgetUsd: this.store.data.budgetUsd, notes: this.store.data.notes },
+      settings: { autoOverflow: this.store.data.autoOverflow, budgetUsd: this.store.data.budgetUsd, notes: this.store.data.notes, web: this.store.data.web, commands: this.store.data.commands },
+      asking: this.asking && { id: this.asking.id, command: this.asking.command },
       waitingNotes: this.store.data.inbox.length,
       changes: this.changes.slice(0, 300).map(short), whatsNew: this.whatsNew.slice(0, 100).map(short),
     };

@@ -97,7 +97,9 @@ export interface AppState {
   users: OnlineUser[];
   /** Set when the account hit its limit and a key could go on. */
   overflow: { ai: string; message: string } | null;
-  settings: { autoOverflow: boolean; budgetUsd: number | null; notes: boolean };
+  settings: { autoOverflow: boolean; budgetUsd: number | null; notes: boolean; web: boolean; commands: boolean };
+  /** A command my AI wants to run. It waits for my yes. */
+  asking: { id: string; command: string } | null;
   waitingNotes: number;
   changes: ChangeRecord[];
   whatsNew: ChangeRecord[];
@@ -121,7 +123,9 @@ export interface UiCalls {
   setAccess: { args: { id: AiId; access: Access }; result: null };
   /** The key goes in and never comes back out. null removes it. */
   setKey: { args: { id: AiId; key: string | null }; result: null };
-  setSettings: { args: { autoOverflow?: boolean; budgetUsd?: number | null; notes?: boolean }; result: null };
+  setSettings: { args: { autoOverflow?: boolean; budgetUsd?: number | null; notes?: boolean; web?: boolean; commands?: boolean }; result: null };
+  /** Only this lets a command run. */
+  answerCommand: { args: { id: string; allow: boolean }; result: null };
   overflow: { args: { accept: boolean; always?: boolean }; result: null };
   chat: { args: { text: string }; result: null };
   /** This is the group's key, so it only leaves the app on a click. */

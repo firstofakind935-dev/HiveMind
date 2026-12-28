@@ -39,7 +39,7 @@ impl Adapter for TheirAi {
     fn models(&self, _: &Path) -> R<Vec<Model>> { Ok([("fast", "Fast", vec!["low", "high"]), ("smart", "Smart", vec!["low", "high", "max"])].map(|(id, label, e)| Model { id: id.into(), label: label.into(), efforts: e.into_iter().map(String::from).collect() }).into()) }
     fn usage(&self, _: &Path, _: &Cancel) -> R<Vec<AiLimit>> { Ok(vec![AiLimit { label: "5 hours".into(), used_percent: 10.0, resets_at: None }]) }
     fn run(&self, r: Run) -> R<Outcome> {
-        let (n, told) = ask_test(json!({ "run": { "folder": r.folder, "prompt": r.prompt, "session": r.session, "model": r.model, "effort": r.effort, "apiKey": r.api_key, "budgetUsd": r.budget_usd, "teamFile": r.door } }));
+        let (n, told) = ask_test(json!({ "run": { "folder": r.folder, "prompt": r.prompt, "session": r.session, "model": r.model, "effort": r.effort, "apiKey": r.api_key, "budgetUsd": r.budget_usd, "teamFile": r.door, "web": r.web, "commands": r.commands } }));
         let mut stopping = false;
         loop {
             if r.cancel.stopped() && !stopping { stopping = true; put(json!({ "cancel": n })) }
@@ -169,7 +169,7 @@ fn act(what: &str, a: &Value) -> R<Value> {
         "parseRecord" => json!(crate::records::parse_record(&text("name"), &text("text"))),
         "buildPrompt" => {
             let changes: Vec<crate::records::ChangeRecord> = serde_json::from_value(a["changes"].clone())?;
-            json!(crate::prompt::build_prompt(&text("request"), &changes, None, &[], &[], false))
+            json!(crate::prompt::build_prompt(&text("request"), &changes, None, &[], &[], false, false, false))
         }
         // ---- the AIs
         "stop" => { lock(&STOP).get_or_insert_default().stop(); Value::Null }
@@ -187,7 +187,7 @@ fn ais(what: &str, a: &Value, features: &[String]) -> R<Value> {
     let cancel = lock(&STOP).get_or_insert_default().clone();
     let (events, prompt, door) = (Mutex::new(vec![]), a["prompt"].as_str().unwrap_or(""), some("teamFile").map(PathBuf::from));
     let say = |kind: &str, text: &str| lock(&events).push(json!([kind, text]));
-    let run = Run { folder: &folder, prompt, session: some("session"), model: some("model"), effort: some("effort"), api_key: some("apiKey"), budget_usd: a["budgetUsd"].as_f64(), door: door.as_deref(), cancel: &cancel, say: &say };
+    let run = Run { folder: &folder, prompt, session: some("session"), model: some("model"), effort: some("effort"), api_key: some("apiKey"), budget_usd: a["budgetUsd"].as_f64(), door: door.as_deref(), web: a["web"] == true, commands: a["commands"] == true, cancel: &cancel, say: &say };
     Ok(match what {
         "aiCheck" => { let c = ai.check(&folder, a["withKey"] == true)?; json!({ "ready": c.ready, "message": c.message }) }
         "aiModels" => json!(ai.models(&folder)?),

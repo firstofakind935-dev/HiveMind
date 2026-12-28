@@ -1,4 +1,5 @@
 use crate::ai::{Adapter, Adapters, Check, Model, Outcome, Run, not_ready};
+use crate::command;
 use crate::git::Opt;
 use crate::keys::{KeyStore, hide_keys, hivemind_home};
 use crate::live::*;
@@ -35,10 +36,13 @@ type Listen = dyn Fn(AppEvent) + Send + Sync;
 #[derive(Clone)]
 struct Offer { ai: &'static str, text: String, fix: bool, message: String }
 
+/// A command my AI wants to run. It waits for my yes.
+struct Asking { id: String, command: String, answer: mpsc::Sender<bool> }
+
 #[derive(Default)]
 struct Inner {
     console: Vec<ConsoleEvent>, chat: Vec<ChatMessage>,
-    task: String, touched: Vec<String>, notes_sent: usize,
+    task: String, touched: Vec<String>, notes_sent: usize, asking: Option<Asking>,
     offer: Option<Offer>,
     checks: BTreeMap<&'static str, Check>, models: BTreeMap<&'static str, Vec<Model>>,
     reading: Option<Cancel>, running: Option<Cancel>, run_thread: Option<JoinHandle<()>>,
@@ -190,7 +194,9 @@ impl HiveApp {
 
     // ---- console --------------------------------------------------------------
 
-    fn say(&self, run: &str, kind: &str, text: &str) {
+    fn say(&self, run: &str, kind: &str, text: &str) { self.say_to(run, kind, text, true) }
+    /// Without `share` it stays on this PC: a command's output can hold private things.
+    fn say_to(&self, run: &str, kind: &str, text: &str, share: bool) {
         let folder = text_of(self.engine.folder());
         let clean: Vec<char> = hide_keys(&plain_text(text, 200_000)).replace(&format!("{folder}{MAIN_SEPARATOR}"), "").replace(&folder, ".").chars().collect();
         let (user, user_id) = self.store().get(|d| (d.name.clone(), d.user_id.clone()));
@@ -198,7 +204,7 @@ impl HiveApp {
         for part in if clean.is_empty() { vec![&[][..]] } else { clean.chunks(30_000).collect() } {
             let e = ConsoleEvent { id: new_id::<8>(), run_id: run.into(), time: now(), user: user.clone(), user_id: user_id.clone(), ai: ai.clone(), kind: kind.into(), text: part.iter().collect() };
             self.remember(e.clone());
-            if let Some(l) = self.live() { l.console(&e) }
+            if share && let Some(l) = self.live() { l.console(&e) }
         }
     }
     fn remember(&self, e: ConsoleEvent) {
@@ -319,7 +325,7 @@ impl HiveApp {
     }
 
     /// The only things my running AI can ask of the app.
-    fn door(&self, run: &str, action: &str, args: &Value) -> Option<R<String>> {
+    fn door(&self, run: &str, cancel: &Cancel, action: &str, args: &Value) -> Option<R<String>> {
         Some(match action {
             "see_team" => Ok(show_team(&self.teammates())),
             "take_notes" => {
@@ -332,8 +338,32 @@ impl HiveApp {
                 Ok(show_notes(&notes))
             }
             "send_note" => self.send_note(run, args),
+            "run_command" => self.ask_command(run, cancel, args),
             _ => return None,
         })
+    }
+    /// Runs a command only after the user of this PC clicks Allow.
+    fn ask_command(&self, run: &str, cancel: &Cancel, args: &Value) -> R<String> {
+        if !self.store().get(|d| d.commands) || cancel.stopped() { return fail("The user does not allow commands.") }
+        let command = command::read(args["command"].as_str().unwrap_or(""))?;
+        let (answer, heard) = mpsc::channel();
+        let id = new_id::<8>();
+        { let mut i = self.i(); if i.asking.is_some() { return fail("Another command is still waiting for the user.") } i.asking = Some(Asking { id: id.clone(), command: command.clone(), answer }); }
+        self.changed();
+        let until = Instant::now() + command::ASK;
+        let allow = loop {
+            match heard.recv_timeout(Duration::from_millis(50)) {
+                Ok(yes) => break yes && !cancel.stopped(),
+                Err(mpsc::RecvTimeoutError::Timeout) if !cancel.stopped() && Instant::now() < until => {}
+                Err(_) => break false,
+            }
+        };
+        { let mut i = self.i(); if i.asking.as_ref().is_some_and(|a| a.id == id) { i.asking = None } }
+        self.changed();
+        if !allow { self.say_to(run, "status", &format!("Not run: {command}"), false); return fail("The user did not allow this command.") }
+        let result = command::run(&command, self.engine.folder(), cancel);
+        self.say_to(run, "status", &format!("Ran: {command}\n{result}"), false);
+        Ok(result)
     }
     fn send_note(&self, run: &str, args: &Value) -> R<String> {
         let note = hide_keys(&one_line(args["text"].as_str().unwrap_or(""), MAX_NOTE));
@@ -357,7 +387,7 @@ impl HiveApp {
         self.say(&run, "prompt", &text);
         let go_on = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.one_run(&run, &a, &text, fix, &cancel, on_key)))
             .unwrap_or_else(|_| fail("HiveMind had an error of its own.")).unwrap_or_else(|e| { self.say(&run, "error", &e.to_string()); false });
-        { let mut i = self.i(); i.running = None; i.pay_with_key = false; i.task.clear(); i.touched.clear(); }
+        { let mut i = self.i(); i.running = None; i.pay_with_key = false; i.task.clear(); i.touched.clear(); i.asking = None; }
         self.tell_status();
         self.changed();
         if a.usage_is_free() && !on_key && !self.closed() { let me = self.arc(); background(move || { let _ = me.read_usage(); }) }
@@ -384,7 +414,7 @@ impl HiveApp {
         // Git has no copy of a file that waits, so what the AI does to it could never be undone.
         if self.engine.waiting() || (fix && self.engine.edited_in_conflict()?) { return stop(&format!("Not started: some of your files are not saved yet. {}", if fix { "Settle this conflict yourself, then sync." } else { "Sync first." })) }
 
-        let (last_run, mut before, me, pick, budget_usd, notes_on) = self.store().get(|d| (d.last_ai_run.clone(), d.sessions.get(a.id()).cloned(), d.user_id.clone(), d.models.get(a.id()).cloned().unwrap_or_default(), d.budget_usd, d.notes));
+        let (last_run, mut before, me, pick, budget_usd, notes_on, web, commands) = self.store().get(|d| (d.last_ai_run.clone(), d.sessions.get(a.id()).cloned(), d.user_id.clone(), d.models.get(a.id()).cloned().unwrap_or_default(), d.budget_usd, d.notes, d.web, d.commands && !fix));
         let mut since = self.engine.records_since(last_run.as_deref())?;
         since.retain(|r| !(r.user_id == me && r.kind == "ai"));
         if last_run.is_none() { since.truncate(10) }
@@ -395,12 +425,14 @@ impl HiveApp {
         let (mut users, mut notes) = (vec![], vec![]);
         if notes_on && self.connected().is_some() {
             users = self.teammates(); notes = self.take_notes();
-            let (app, id) = (self.me.clone(), run.to_string());
-            bridge = Some(TeamBridge::open(self.store().dir.join("team.json"), move |action, args| app.upgrade()?.door(&id, action, args))?);
+        }
+        if commands || notes_on && self.connected().is_some() {
+            let (app, id, cancel) = (self.me.clone(), run.to_string(), cancel.clone());
+            bridge = Some(TeamBridge::open(self.store().dir.join("team.json"), move |action, args| app.upgrade()?.door(&id, &cancel, action, args))?);
         }
         let request = if on_key { format!("Your last run was cut short by a usage limit. Check what is already done, then finish this:\n{text}") } else { text.into() };
         let conflict = self.i().conflict.clone().filter(|_| fix);
-        let prompt = build_prompt(&request, &since, conflict.as_deref(), &users, &notes, !fix && crate::scaffold::is_template(self.engine.folder()));
+        let prompt = build_prompt(&request, &since, conflict.as_deref(), &users, &notes, !fix && crate::scaffold::is_template(self.engine.folder()), web, commands);
         let heard = |kind: &str, t: &str| {
             say(kind, t);
             regex!(WRITES, r"^(?:Write|Edit|write|delete|write_file|edit_file|delete_file) (.+)$");
@@ -409,7 +441,7 @@ impl HiveApp {
                 if new { self.tell_status() }
             }
         };
-        let go = |session: Option<String>| a.run(Run { folder: self.engine.folder(), prompt: &prompt, session: session.clone(), model: pick.model.clone(), effort: pick.effort.clone(), api_key: api_key.clone(), budget_usd, door: bridge.as_ref().map(|b| b.file.as_path()), cancel, say: &heard })
+        let go = |session: Option<String>| a.run(Run { folder: self.engine.folder(), prompt: &prompt, session: session.clone(), model: pick.model.clone(), effort: pick.effort.clone(), api_key: api_key.clone(), budget_usd, door: bridge.as_ref().map(|b| b.file.as_path()), web, commands, cancel, say: &heard })
             .unwrap_or_else(|e| Outcome { session, error: Some(e.to_string()), ..Default::default() });
         let mut o = go(before.clone());
         if o.lost_session && !cancel.stopped() {
@@ -453,7 +485,7 @@ impl HiveApp {
 
     /// Everything the local page may ask. None when there is no such call.
     pub fn call(&self, name: &str, args: &Value) -> Option<R<Value>> {
-        let known = ["openTerminal", "readTerminal", "typeTerminal", "sizeTerminal", "prompt", "listFiles", "saveFile", "addFile", "stop", "setAi", "setModel", "checkUsage", "setAccess", "setKey", "setSettings", "overflow", "chat", "getInvite", "removeMember", "newChat", "recheckAi", "sync", "ackSeen", "diff", "undo", "approve", "resolve", "finishConflict", "getInstructions", "saveInstructions"];
+        let known = ["openTerminal", "readTerminal", "typeTerminal", "sizeTerminal", "prompt", "listFiles", "saveFile", "addFile", "stop", "setAi", "setModel", "checkUsage", "setAccess", "setKey", "setSettings", "overflow", "answerCommand", "chat", "getInvite", "removeMember", "newChat", "recheckAi", "sync", "ackSeen", "diff", "undo", "approve", "resolve", "finishConflict", "getInstructions", "saveInstructions"];
         known.contains(&name).then(|| self.answer(name, args))
     }
     fn answer(&self, name: &str, args: &Value) -> R<Value> {
@@ -531,7 +563,15 @@ impl HiveApp {
                     if let Some(v) = args.get("autoOverflow") { d.auto_overflow = v == true }
                     if let Some(v) = budget { d.budget_usd = v.as_f64() }
                     if let Some(v) = args.get("notes") { d.notes = v == true; if !d.notes { d.inbox.clear() } }
+                    if let Some(v) = args.get("web") { d.web = v == true }
+                    if let Some(v) = args.get("commands") { d.commands = v == true }
                 })?;
+                if args.get("commands").is_some_and(|v| v != true) { self.i().asking = None }
+                self.changed();
+            }
+            "answerCommand" => {
+                let Some(a) = self.i().asking.take_if(|a| a.id == id) else { return fail("That command is not waiting any more.") };
+                let _ = a.answer.send(args["allow"] == true);
                 self.changed();
             }
             "overflow" => {
@@ -662,7 +702,8 @@ impl HiveApp {
             "live": { "mode": if self.way.mode.is_empty() { "none" } else { self.way.mode }, "connected": link.connected, "address": self.way.address, "message": link.message, "joinCode": self.way.join_code, "repo": self.way.repo },
             "group": group, "users": link.users,
             "overflow": i.offer.as_ref().map(|o| json!({ "ai": a.label(), "message": o.message })),
-            "settings": { "autoOverflow": d.auto_overflow, "budgetUsd": d.budget_usd, "notes": d.notes },
+            "settings": { "autoOverflow": d.auto_overflow, "budgetUsd": d.budget_usd, "notes": d.notes, "web": d.web, "commands": d.commands },
+            "asking": i.asking.as_ref().map(|a| json!({ "id": a.id, "command": a.command })),
             "waitingNotes": d.inbox.len(), "changes": short(&i.changes, 300), "whatsNew": short(&i.whats_new, 100),
         })
     }

@@ -15,6 +15,7 @@ import { TeamBridge } from '../src/team.js';
 import { UiServer } from '../src/ui-server.js';
 import { get, has, pair, put, until, world } from './helpers.js';
 
+process.env.OPENAI_API_KEY = 'leaked-key';
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const c of cleanup.splice(0).reverse()) await c(); });
 
@@ -434,15 +435,79 @@ describe('notes between AIs', () => {
   });
 });
 
+describe('commands my AI asks for', () => {
+  const said = (app: HiveApp) => app.console.map((e) => e.text).join('\n');
+  const waits = (app: HiveApp) => until(() => !!app.state().asking, 'question');
+  const idle = (app: HiveApp) => until(() => !app.state().aiRunning, 'end');
+  it('are off until I turn them on, and each one waits for my yes', async () => {
+    const t = await team(); const { app, ai } = t.ana;
+    expect(app.state().settings).toMatchObject({ web: false, commands: false });
+    await app.calls.prompt({ text: 'run node -e "require(\'fs\').writeFileSync(\'off.txt\',\'\')"' }); await idle(app);
+    expect(ai.runs[0]).toMatchObject({ web: false, commands: false });
+    expect(app.state().asking).toBeNull(); expect(said(app)).toContain('does not allow commands'); expect(has(t.A, 'off.txt')).toBe(false);
+
+    await app.calls.setSettings({ web: true, commands: true });
+    const command = `node -e "require('fs').writeFileSync('made.txt','x');console.log('OUT'+'PUT',process.env.OPENAI_API_KEY,process.cwd().length>3);process.exit(3)"`;
+    await app.calls.prompt({ text: `run ${command}` }); await waits(app);
+    expect(ai.runs[1]).toMatchObject({ web: true, commands: true });
+    const { id, command: shown } = app.state().asking!;
+    expect(shown).toBe(command);
+    // A teammate can't answer, neither in their app nor by hand.
+    await expect(t.ben.app.calls.answerCommand({ id, allow: true })).rejects.toThrow(/not waiting/);
+    const evil = await raw(t.port, t.code);
+    for (const type of ['answerCommand', 'run_command', 'setSettings']) evil.s.send(JSON.stringify({ type, id, allow: true, commands: true }));
+    await expect(app.calls.answerCommand({ id: 'other', allow: true })).rejects.toThrow(/not waiting/);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(app.state().asking?.id).toBe(id); expect(has(t.A, 'made.txt')).toBe(false); expect(t.ben.app.state().settings.commands).toBe(false);
+
+    await app.calls.answerCommand({ id, allow: true });
+    await idle(app);
+    expect(get(t.A, 'made.txt')).toBe('x'); expect(app.state().asking).toBeNull();
+    const mine = app.console.find((e) => e.text.startsWith('Ran: '))!;
+    expect(mine.text).toMatch(/Exit code 3\nOUTPUT undefined true/);
+    // Only the AI and I get the output from the app itself.
+    await until(() => has(t.B, 'made.txt'), 'sync');
+    expect(t.ben.app.console.some((e) => e.text.startsWith('Ran: '))).toBe(false);
+  });
+  it('do not run after a no, a stop, or with hidden text in them', async () => {
+    const t = await team(); const { app } = t.ana;
+    await app.calls.setSettings({ commands: true });
+    await app.calls.prompt({ text: 'run echo x> no.txt' }); await waits(app);
+    await app.calls.answerCommand({ id: app.state().asking!.id, allow: false }); await idle(app);
+    expect(said(app)).toContain('did not allow this command');
+    await app.calls.prompt({ text: 'run echo x> no.txt' }); await waits(app);
+    await app.calls.stop({}); await idle(app);
+    expect(app.state().asking).toBeNull();
+    await app.calls.prompt({ text: 'run echo x> no.txt' }); await waits(app);
+    await app.calls.setSettings({ commands: false }); await idle(app);
+    await app.calls.setSettings({ commands: true });
+    await app.calls.prompt({ text: 'run echo \u202ex> no.txt' }); await idle(app);
+    expect(said(app)).toContain('without hidden characters');
+    expect(has(t.A, 'no.txt')).toBe(false);
+  });
+  it('end when I stop my AI', async () => {
+    const t = await team(); const { app } = t.ana;
+    await app.calls.setSettings({ commands: true });
+    await app.calls.prompt({ text: `run node -e "require('fs').writeFileSync('on.txt','');setTimeout(()=>require('fs').writeFileSync('late.txt',''),6000)"` }); await waits(app);
+    await app.calls.answerCommand({ id: app.state().asking!.id, allow: true });
+    await until(() => has(t.A, 'on.txt'), 'start');
+    await app.calls.stop({}); await idle(app);
+    expect(said(app)).toContain('Stopped by the user.');
+    await new Promise((r) => setTimeout(r, 6500));
+    expect(has(t.A, 'late.txt')).toBe(false);
+  }, 30_000);
+});
+
 describe('the door for AI tools', () => {
-  it('needs its token and knows only its three actions', async () => {
+  it('needs its token and knows only its four actions', async () => {
     const w = world();
-    const bridge = await TeamBridge.open({ see_team: () => 'team', send_note: () => 'sent', take_notes: () => '' }, w.dir('team.json'));
+    const bridge = await TeamBridge.open({ see_team: () => 'team', send_note: () => 'sent', take_notes: () => '', run_command: async () => 'ran' }, w.dir('team.json'));
     cleanup.push(() => bridge.close());
     const { port, token } = JSON.parse(readFileSync(bridge.file, 'utf8')) as { port: number; token: string };
     const go = (path: string, headers: Record<string, string>) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers }).then((r) => r.status);
     const good = { Authorization: `Bearer ${token}` };
     expect(await go('/see_team', good)).toBe(200);
+    expect(await go('/run_command', good)).toBe(200); expect(await go('/run_command', {})).toBe(403);
     expect(await go('/see_team', {})).toBe(403);
     expect(await go('/see_team', { Authorization: 'Bearer x' })).toBe(403);
     expect(await go('/see_team', { ...good, Origin: 'https://evil.example' })).toBe(403);

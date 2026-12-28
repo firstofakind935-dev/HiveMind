@@ -14,6 +14,8 @@ export interface TeamActions {
   see_team(): string;
   send_note(args: Record<string, unknown>): string;
   take_notes(): string;
+  /** Asks the user first. */
+  run_command(args: Record<string, unknown>): Promise<string>;
 }
 
 /** Teammates' words can't close our tags or open new ones. */
@@ -49,6 +51,7 @@ export class TeamBridge {
             case '/see_team': end(200, this.actions.see_team()); return;
             case '/send_note': end(200, this.actions.send_note(parse(body) ?? {})); return;
             case '/take_notes': end(200, this.actions.take_notes()); return;
+            case '/run_command': this.actions.run_command(parse(body) ?? {}).then((t) => end(200, t), (e: unknown) => end(400, errorText(e))); return;
             default: end(404, 'Unknown');
           }
         } catch (e) { end(400, errorText(e)); }
@@ -75,7 +78,7 @@ export class TeamBridge {
 export function askApp(file: string, action: keyof TeamActions, args: object = {}): Promise<string> {
   return new Promise((ok, fail) => {
     const { port, token } = JSON.parse(readFileSync(file, 'utf8')) as { port: number; token: string };
-    const req = request({ host: '127.0.0.1', port, path: `/${action}`, method: 'POST', timeout: 5000, headers: { Authorization: `Bearer ${token}` } }, (res) => {
+    const req = request({ host: '127.0.0.1', port, path: `/${action}`, method: 'POST', timeout: action === 'run_command' ? 950_000 : 5000, headers: { Authorization: `Bearer ${token}` } }, (res) => {
       let text = '';
       res.on('data', (d: Buffer) => { text += d.toString(); });
       res.on('end', () => (res.statusCode === 200 ? ok(text) : fail(new Error(text || 'HiveMind said no.'))));

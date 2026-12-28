@@ -16,6 +16,10 @@ export interface AiRun {
   budgetUsd: number | null;
   /** Lets the AI's team tools reach the app. null turns them off. */
   teamFile: string | null;
+  /** The user lets this AI read the web. */
+  web: boolean;
+  /** The user lets this AI ask to run commands. Each one needs their yes in the app. */
+  commands: boolean;
   signal: AbortSignal;
   onEvent: (kind: 'text' | 'tool' | 'error', text: string) => void;
 }

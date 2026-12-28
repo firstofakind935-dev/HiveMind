@@ -36,6 +36,7 @@ export function App() {
       <Top state={state} run={run} screen={screen} go={go} browser={!!setup?.browser} leave={setup ? () => void client.setupCall('leave', {}).catch((e: Error) => setError(e.message)) : null} />
       {link !== 'open' && <p className="strip bad" role="alert">HiveMind stopped on this PC. Start it again.</p>}
       {error && <p className="strip bad" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></p>}
+      {state.asking && <CommandPanel key={state.asking.id} asking={state.asking} run={run} />}
       {/* Each stays as it was while another one shows. */}
       <div className="keep" hidden={screen !== 'files'}><Files key={state.folder} state={state} run={run} shown={screen === 'files'} /></div>
       {used.includes('terminal') && <div className="keep" hidden={screen !== 'terminal'}><Suspense fallback={<p className="empty">One moment.</p>}><Terminal key={state.folder} shown={screen === 'terminal'} /></Suspense></div>}
@@ -346,6 +347,20 @@ function Instructions({ state, run }: { state: AppState; run: Run }) {
   );
 }
 
+/** Shows on every screen, because the AI waits for the answer. */
+function CommandPanel({ asking, run }: { asking: NonNullable<AppState['asking']>; run: Run }) {
+  const [sent, setSent] = useState(false);
+  const answer = (allow: boolean) => { setSent(true); void run('answerCommand', { id: asking.id, allow }); };
+  return (
+    <section className="panel ask command" role="alertdialog" aria-label="Your AI wants to run a command">
+      <h2>Your AI wants to run this on your PC</h2>
+      <pre>{asking.command}</pre>
+      <p>A command can do everything you can, also outside this project. If you don't know what it does, say no.</p>
+      <div className="row"><button disabled={sent} onClick={() => answer(false)}>Don't run</button><button className="go" disabled={sent} onClick={() => answer(true)}>Run it once</button></div>
+    </section>
+  );
+}
+
 function OverflowPanel({ state, run }: { state: AppState; run: Run }) {
   const [always, setAlways] = useState(false);
   const cap = state.currentAi !== 'codex' && state.settings.budgetUsd;
@@ -409,6 +424,12 @@ function Settings({ state, run, fail }: { state: AppState; run: Run; fail: (mess
           <button disabled={cap.trim() === (settings.budgetUsd === null ? '' : String(settings.budgetUsd))}>Save limit</button>
         </form>
         <p className="hint">Codex has no limit per run. Set one in your OpenAI account.</p>
+      </section>
+      <section>
+        <h3>What my AI may do</h3>
+        <label className="tick"><input type="checkbox" checked={settings.web} onChange={(e) => void run('setSettings', { web: e.target.checked })} /> Search and read websites</label>
+        <label className="tick"><input type="checkbox" checked={settings.commands} onChange={(e) => void run('setSettings', { commands: e.target.checked })} /> Run commands, after I say yes to each one</label>
+        <p className="hint">Only for your own AI, from its next prompt. A bad website, file or note can trick an AI, so read every command before you allow it. An AI on the web could also send out what it reads in this project.</p>
       </section>
       <section>
         <h3>Notes between AIs</h3>

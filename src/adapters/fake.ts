@@ -8,7 +8,7 @@ const limits = (usedPercent: number) => [{ label: '5 hours', usedPercent, resets
 
 /**
  * A pretend AI for tests and for trying the app. It obeys lines in the user's request:
- *   write <file> <text>   delete <file>   wait <ms>   fail   limit   note <text>   team
+ *   write <file> <text>   delete <file>   wait <ms>   fail   limit   note <text>   team   run <command>
  * "limit" acts like an account that ran out, unless an API key pays.
  */
 export const fake: AiAdapter = {
@@ -25,11 +25,12 @@ export const fake: AiAdapter = {
     let count = 0;
     for (const line of request.split('\n').map((l) => l.trim())) {
       if (signal.aborted) break;
-      const [, verb, rest = ''] = /^(write|delete|wait|fail|limit|note|team)\b ?(.*)$/.exec(line) ?? [];
+      const [, verb, rest = ''] = /^(write|delete|wait|fail|limit|note|team|run)\b ?(.*)$/.exec(line) ?? [];
       if (verb === 'fail') return { ok: false, summary: '', session: id, error: 'Told to fail' };
       if (verb === 'limit' && !apiKey) return { ok: false, summary: '', session: id, error: 'You\'ve hit your limit', limitHit: true };
       if (teamFile && verb === 'note') onEvent('text', await askApp(teamFile, 'send_note', { text: rest }));
       if (teamFile && verb === 'team') onEvent('text', await askApp(teamFile, 'see_team'));
+      if (teamFile && verb === 'run') onEvent('text', await askApp(teamFile, 'run_command', { command: rest }).catch((e: Error) => e.message));
       if (verb === 'wait') await new Promise<void>((r) => { const t = setTimeout(r, Number(rest)); signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
       if (verb !== 'write' && verb !== 'delete') continue;
       const [path = '', ...words] = rest.split(' ');

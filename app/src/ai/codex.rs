@@ -13,7 +13,7 @@ static EFFORT_FLAG: AtomicBool = AtomicBool::new(true);
 /// These start other agents or long goals, which HiveMind turns off.
 const NO_EFFORT: [&str; 2] = ["ultra", "persistent"];
 const HOW: &str = "Work on this project with the hivemind_files tools: list_files, read_file, search_files, write_file, edit_file, delete_file.
-They are the only way to read or change files here. There is no shell, and apply_patch is blocked.
+They are the only way to read or change files here. There is no built-in shell, and apply_patch is blocked.
 
 ";
 const NO_SHELL_SWITCH: &str = "This Codex version can't run with its shell off.";
@@ -24,7 +24,7 @@ pub fn codex_args(r: &Run, features: &[String], session: Option<&str>, effort_fl
         [format!("command={}", toml(&me())), format!("args=[{}]", args.iter().map(|a| toml(a)).collect::<Vec<_>>().join(", ")), "required=true".into(), "default_tools_approval_mode=\"approve\"".into()]
             .into_iter().flat_map(|line| ["-c".into(), format!("mcp_servers.{name}.{line}")]).collect()
     };
-    let mut a: Vec<String> = ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled"].map(String::from).into();
+    let mut a: Vec<String> = ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--web-search", if r.web { "live" } else { "disabled" }].map(String::from).into();
     for f in OFF.iter().filter(|f| features.iter().any(|x| x == *f)) { a.extend(["--disable".into(), f.to_string()]) }
     a.extend(["-c".into(), "approval_policy=\"never\"".into()]);
     if let Some(m) = &r.model { a.extend(["--model".into(), m.clone()]) }
@@ -33,7 +33,13 @@ pub fn codex_args(r: &Run, features: &[String], session: Option<&str>, effort_fl
     let mut files = vec!["tools".into(), "files".into(), text_of(r.folder)];
     files.extend(door.clone());
     a.extend(server("hivemind_files", &files));
-    if let Some(d) = door { a.extend(server("hivemind_team", &["tools".into(), "team".into(), d])) }
+    if let Some(d) = door {
+        let mut team = vec!["tools".into(), "team".into(), d];
+        if r.commands { team.push("--commands".into()) }
+        a.extend(server("hivemind_team", &team));
+        // Codex gives up on a tool after a minute, but a user may need longer to say yes.
+        if r.commands { a.extend(["-c".into(), "mcp_servers.hivemind_team.tool_timeout_sec=960".into()]) }
+    }
     if let Some(s) = session { a.extend(["resume".into(), s.into()]) }
     a.push("-".into());
     a
@@ -101,6 +107,7 @@ impl Adapter for Codex {
                 match item["type"].as_str().unwrap_or("") {
                     "agent_message" => if let Some(t) = item["text"].as_str() { o.summary = t.into(); (r.say)("text", t) },
                     "mcp_tool_call" => { let a = &item["arguments"]; (r.say)("tool", &one_line(&format!("{} {}", item["tool"].as_str().unwrap_or(""), a["path"].as_str().or(a["text"].as_str()).unwrap_or("")), 300)) }
+                    "web_search" => (r.say)("tool", &one_line(&format!("web_search {}", item["query"].as_str().unwrap_or("")), 300)),
                     "error" if item["severity"] != "warning" => if let Some(t) = item["message"].as_str() { (r.say)("error", t) },
                     _ => {}
                 }
@@ -128,7 +135,7 @@ mod tests {
     #[test]
     fn arguments_models_and_limits() {
         let cancel = Cancel::default();
-        let r = Run { folder: Path::new("/a \"b\""), prompt: "", session: None, model: None, effort: Some("high".into()), api_key: Some("sk-secret".into()), budget_usd: None, door: Some(Path::new("/d")), cancel: &cancel, say: &|_, _| {} };
+        let r = Run { folder: Path::new("/a \"b\""), prompt: "", session: None, model: None, effort: Some("high".into()), api_key: Some("sk-secret".into()), budget_usd: None, door: Some(Path::new("/d")), web: false, commands: false, cancel: &cancel, say: &|_, _| {} };
         let a = codex_args(&r, &["shell_tool".into(), "new_thing".into()], Some("s1"), false).join(" ");
         assert!(a.contains("--sandbox read-only") && a.contains("--disable shell_tool") && !a.contains("new_thing") && !a.contains("unified_exec") && a.contains("model_reasoning_effort=\"high\""));
         assert!(a.contains(r#""/a \"b\"", "/d"]"#) && a.ends_with("resume s1 -") && !a.contains("sk-secret") && !a.contains("bypass"));

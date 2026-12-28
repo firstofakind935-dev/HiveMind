@@ -1,5 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-mod ai; mod app; mod git; mod keys; mod live; mod lock; mod net; mod policy; mod prompt; mod queen; mod records; mod relay;
+mod ai; mod app; mod command; mod git; mod keys; mod live; mod lock; mod net; mod policy; mod prompt; mod queen; mod records; mod relay;
 mod scaffold; mod session; mod setup; mod state; mod sync; mod team; mod terminal; mod tools; mod ui; mod util;
 #[cfg(feature = "bridge")] mod bridge;
 #[cfg(any(windows, target_os = "macos"))] mod window;
