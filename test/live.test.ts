@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { get as httpGet } from 'node:http';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { fake } from '../src/adapters/fake.js';
@@ -321,12 +321,15 @@ describe('local page', () => {
       } while (again);
       reading = false;
     };
-    c.s.on('message', (d) => { if (JSON.parse(d.toString()).type === 'terminal') void read(); });
-    const start = async () => { const r = await call('openTerminal', { cols: 120, rows: 30 }); from = r.end; void read(); return r; };
+    // The last word can come while the test hangs up.
+    c.s.on('message', (d) => { if (JSON.parse(d.toString()).type === 'terminal') read().catch(() => undefined); });
+    const start = async () => { const r = await call('openTerminal', { cols: 120, rows: 30 }); from = r.end; read().catch(() => undefined); return r; };
     expect((await start()).old).toBe('');
     // In pieces, as typed. The order has to stay.
     for (const k of win ? 'echo "sum=$(40+2) $((Get-Location).Path)"\r' : 'echo "sum=$((40+2)) $(pwd)"\r') c.s.send(JSON.stringify({ type: 'call', id: 50, name: 'typeTerminal', args: { text: k } }));
-    await until(() => text.includes('sum=42') && text.replace(/\r?\n/g, '').includes(t.a.folder), 'the answer of the shell', 60_000);
+    // Without the folders above it: Windows has two names for some of them.
+    const where = join(basename(dirname(t.a.folder)), 'a');
+    await until(() => text.includes('sum=42') && text.replace(/\r?\n/g, '').includes(where), 'the shell', 60_000).catch((e: Error) => { throw new Error(`${e.message}. It said: ${JSON.stringify(text)}`); });
     // A page that comes back gets the text so far, and the same shell.
     expect((await call('openTerminal', { cols: 100, rows: 20 })).old).toContain('sum=42');
     // A flood arrives whole at the end and doesn't pile up in memory.
